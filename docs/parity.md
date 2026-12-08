@@ -60,10 +60,7 @@
 
 | Нет | Что делает в оригинале |
 |---|---|
-| `Ctrl-Z` | suspend в shell, `fg` возвращает |
 | `Ctrl-X Ctrl-E` | второй вход в редактор |
-| `Esc Esc` | очистить ввод или rewind к сообщению |
-| `n`/`N` в `Ctrl-F` | следующее/предыдущее совпадение |
 | `Alt-P` как picker | у нас только подстановка `/model ` |
 
 Команды: у оригинала 25 (`/model`, `/effort`, `/thinking`, `/theme`, `/resume`, `/init`, `/review`, `/context`, `/skills`, `/diff`, `/undo`, `/copy`, `/fork`, `/vim`, `/mouse`, `/export`, `/status`, `/usage`, `/new`, `/rename`, `/mcp`, `/login`, `/logout`, `/help`, `/quit`).

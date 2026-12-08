@@ -564,12 +564,23 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
         }
     }
     if app.find.is_some() {
+        let moving = app.find.as_ref().map(|find| find.moving).unwrap_or(false);
         match key.code {
             KeyCode::Enter | KeyCode::Up => {
-                app.find_next(1);
+                app.find_accept();
+                app.find_next(-1);
                 return Action::None;
             }
             KeyCode::Down => {
+                app.find_accept();
+                app.find_next(1);
+                return Action::None;
+            }
+            KeyCode::Char('n') if moving => {
+                app.find_next(1);
+                return Action::None;
+            }
+            KeyCode::Char('N') if moving => {
                 app.find_next(-1);
                 return Action::None;
             }
@@ -657,6 +668,10 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
         }
         KeyCode::Char('c') if ctrl => ctrl_c(app),
         KeyCode::Char('d') if ctrl => Action::Quit,
+        KeyCode::Char('z') if ctrl => {
+            app.note = Some("Ctrl-Z: suspend не поддержан на Windows".to_string());
+            Action::None
+        }
         KeyCode::Char('l') if ctrl => Action::Redraw,
         KeyCode::Char('v') if ctrl || alt => {
             paste_image(app);

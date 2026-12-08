@@ -278,6 +278,8 @@ pub struct Find {
     pub matches: Vec<usize>,
     /// Текущее совпадение.
     pub index: usize,
+    /// Enter/↑/↓ уже включили режим n/N.
+    pub moving: bool,
 }
 
 /// Пункт меню команд.
@@ -956,8 +958,16 @@ impl App {
     pub fn find_push(&mut self, ch: char) {
         if let Some(find) = &mut self.find {
             find.query.push(ch);
+            find.moving = false;
         }
         self.find_refresh();
+    }
+
+    /// Перейти в режим n/N после запроса.
+    pub fn find_accept(&mut self) {
+        if let Some(find) = &mut self.find {
+            find.moving = true;
+        }
     }
 
     /// Удалить символ из запроса.
