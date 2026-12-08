@@ -1011,6 +1011,28 @@ fn slash_command(app: &mut App) -> Action {
     if command == "elevate" {
         return Action::Elevate;
     }
+    if command == "effort" || command.starts_with("effort ") {
+        let value = command.strip_prefix("effort").unwrap_or("").trim();
+        if value.is_empty() {
+            app.note = Some("Уровни: low, medium, high".to_string());
+        } else {
+            app.effort = Some(value.to_string());
+            app.note = Some(format!("Reasoning: {value}"));
+        }
+        return Action::None;
+    }
+    if command == "thinking" || command.starts_with("thinking ") {
+        let value = command.strip_prefix("thinking").unwrap_or("").trim();
+        app.thinking = !matches!(value, "off" | "false" | "0");
+        if value.is_empty() {
+            app.thinking = !app.thinking;
+        }
+        app.note = Some(format!(
+            "Thinking: {}",
+            if app.thinking { "on" } else { "off" }
+        ));
+        return Action::None;
+    }
     if command == "fork" {
         let source = app.session_dir.join("transcript.json");
         let transcript = std::fs::read_to_string(&source).unwrap_or_else(|_| "[]".to_string());
@@ -1559,7 +1581,8 @@ fn start_turn(
             )
         });
     app.pricing = pricing;
-    let client = ChatClient::with_api(api, base, app.model.clone(), key);
+    let client = ChatClient::with_api(api, base, app.model.clone(), key)
+        .with_options(app.effort.clone(), app.thinking);
     let shell_cfg = ShellConfig {
         cwd: workdir,
         timeout: Duration::from_secs(120),

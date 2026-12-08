@@ -415,6 +415,10 @@ pub struct App {
     pub session_dir: PathBuf,
     /// Новая сессия после /new (иначе сессия из options).
     pub session: Option<Session>,
+    /// Уровень reasoning.
+    pub effort: Option<String>,
+    /// Включено thinking.
+    pub thinking: bool,
     /// Последний ответ модели.
     pub last_answer: Option<String>,
     /// Начало сеанса (для анимации модели).
@@ -483,6 +487,8 @@ impl App {
             mouse: true,
             session_dir: PathBuf::new(),
             session: None,
+            effort: None,
+            thinking: false,
             last_answer: None,
             started: Instant::now(),
             last_ctrl_c: None,

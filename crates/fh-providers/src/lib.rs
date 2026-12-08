@@ -73,6 +73,8 @@ pub struct ChatClient {
     model: String,
     api_key: Option<String>,
     api: Api,
+    effort: Option<String>,
+    thinking: bool,
 }
 
 impl ChatClient {
@@ -105,7 +107,16 @@ impl ChatClient {
             model: model.into(),
             api_key,
             api,
+            effort: None,
+            thinking: false,
         }
+    }
+
+    /// Уровень reasoning и thinking для следующих запросов.
+    pub fn with_options(mut self, effort: Option<String>, thinking: bool) -> Self {
+        self.effort = effort;
+        self.thinking = thinking;
+        self
     }
 
     /// Модель, с которой работает клиент.
@@ -135,6 +146,12 @@ impl ChatClient {
         if !tools.is_empty() {
             body["tools"] = Value::Array(tools.to_vec());
             body["tool_choice"] = json!("auto");
+        }
+        if let Some(effort) = &self.effort {
+            body["reasoning_effort"] = json!(effort);
+        }
+        if self.thinking {
+            body["enable_thinking"] = json!(true);
         }
 
         let mut attempt = 0u32;
@@ -212,7 +229,10 @@ impl ChatClient {
         messages: &[Value],
         tools: &[Value],
     ) -> Result<tokio::sync::mpsc::Receiver<Result<Delta, ProviderError>>, ProviderError> {
-        let body = responses_request(messages, tools, &self.model);
+        let mut body = responses_request(messages, tools, &self.model);
+        if let Some(effort) = &self.effort {
+            body["reasoning"] = json!({"effort": effort});
+        }
         let url = responses_url(&self.base);
         let mut attempt = 0u32;
         let resp = loop {
@@ -333,7 +353,11 @@ impl ChatClient {
         messages: &[Value],
         tools: &[Value],
     ) -> Result<tokio::sync::mpsc::Receiver<Result<Delta, ProviderError>>, ProviderError> {
-        let body = anthropic_request(messages, tools, &self.model);
+        let mut body = anthropic_request(messages, tools, &self.model);
+        if self.thinking {
+            body["thinking"] = json!({"type": "enabled", "budget_tokens": 4096});
+            body["max_tokens"] = json!(8192);
+        }
         let url = anthropic_url(&self.base);
         let mut attempt = 0u32;
         let resp = loop {
