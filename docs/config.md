@@ -1,0 +1,81 @@
+# Конфигурация проекта
+
+Основные локальные файлы в корне проекта (не коммитятся, содержат ключи):
+
+| Файл | Что задаёт |
+|---|---|
+| `models.json` | провайдеры, `baseUrl`, `api`, `apiKey` и список моделей |
+| `default-model.json` | модель по умолчанию и её параметры |
+| `model-config.json` | упрощённый default-model (можно с комментариями до `{`) |
+| `settings.json` | `enabledModels` и уровни reasoning |
+| `mcp.json` | MCP-серверы |
+
+Шаблоны без ключей — в [config/](../config/): скопируй нужный файл в корень и заполни.
+
+## Приоритет
+
+1. Флаги CLI: `--model`, `--api-base`, `--api-key-env`.
+2. Переменные окружения: `FREEHAND_MODEL`, `FREEHAND_API_BASE`, `OPENAI_CHAT_API_BASE`, ключ из `--api-key-env`.
+3. `default-model.json` / `model-config.json`.
+4. Провайдер и модель из `models.json`.
+5. Встроенный `gpt-4o-mini`.
+
+`--provider` сейчас поддерживает только `openai-chat`; `api` из файла `openai-completions` или `openai-chat`. `anthropic-messages` в каталоге виден, но пока не исполняется — команда скажет об этом.
+
+## Пример models.json
+
+```json
+{
+  "providers": {
+    "davinchi": {
+      "name": "DaVinchi",
+      "baseUrl": "https://example.com/v1",
+      "api": "openai-completions",
+      "apiKey": "PUT_KEY_HERE",
+      "models": [
+        {
+          "id": "Kibborg_Flash_v5.7",
+          "name": "Kibborg Flash v5.7",
+          "contextWindow": 262144,
+          "maxTokens": 128000,
+          "input": ["text", "image"]
+        }
+      ]
+    }
+  }
+}
+```
+
+`default-model.json`:
+
+```json
+{
+  "defaultModel": {
+    "provider": "davinchi",
+    "model": "Kibborg_Flash_v5.7",
+    "baseUrl": "https://example.com/v1",
+    "api": "openai-completions",
+    "apiKey": "PUT_KEY_HERE",
+    "contextWindow": 262144
+  }
+}
+```
+
+## Команды
+
+```powershell
+fh models        # список моделей и модель по умолчанию (без ключей)
+fh mcp list      # список MCP-серверов из mcp.json
+```
+
+`settings.json` с `enabledModels` фильтрует `fh models`; шаблоны вида `davinchi/*` понимают суффикс `*`.
+
+## Секреты
+
+`models.json`, `default-model.json`, `model-config.json`, `settings.json` и `mcp.json` добавлены в `.gitignore`. Ключи остаются на машине. Если файл случайно попал в git — удали его из индекса и перевыпусти ключ; история git его уже содержит.
+
+`model-config.json` читается снисходительно: строки до первого `{` (комментарии, `$(date)`) пропускаются, дальше нужен валидный JSON.
+
+## MCP
+
+`mcp.json` пока только читается для `fh mcp list` и будущего клиента. Модель не получает MCP-ноту, пока нет `fh mcp tools/call`: иначе она увидела бы команды, которых нет.

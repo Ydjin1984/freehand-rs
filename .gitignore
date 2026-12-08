@@ -7,6 +7,12 @@
 *.log
 /artifacts
 /dist
+# локальные конфиги с API-ключами (шаблоны — в config/)
+/settings.json
+/default-model.json
+/model-config.json
+/models.json
+/mcp.json
 # локальный скриншот владельца (эталон лежит в docs/assets)
 /Терминальное дерево, разделители и прогресс-бар.png
 .DeepSeek/

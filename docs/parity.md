@@ -6,7 +6,7 @@
 ## Короткий ответ
 
 Полного паритета нет. Из 13 крупных групп ни одна не закрыта полностью: 9 частично, 4 не начаты.
-По объёму: оригинал — ~19,4 тыс. строк Python + ~12,6 тыс. JavaScript, 147 тестовых файлов и 1315 тестовых функций; порт — ~8,3 тыс. строк Rust и 83 теста. Это примерно четверть поверхности оригинала.
+По объёму: оригинал — ~19,4 тыс. строк Python + ~12,6 тыс. JavaScript, 147 тестовых файлов и 1315 тестовых функций; порт — ~8,3 тыс. строк Rust и 91 тест. Это примерно четверть поверхности оригинала.
 
 Главное, чего не хватает для поведения «как оригинал»:
 
@@ -31,7 +31,7 @@
 | Метр, стоимость, лимиты | токены, cached, cost, context window, max_cost | usage, шкала, `--context-window`; без cost/cached/лимитов | частично |
 | Сессии | create/resume/fork/rename/export/rm/stats/gc | create/resume/import/undo | частично |
 | TUI | 20 клавиш, 25 слэш-команд, `!`/`@` | основные клавиши, 4 команды | частично |
-| CLI | 15 подкоманд, `-c`/`--resume`/`--fork`/`--effort` | 4 подкоманды (doctor, sessions, plan, undo) | частично |
+| CLI | 15 подкоманд, `-c`/`--resume`/`--fork`/`--effort` | 6 подкоманд (doctor, models, mcp list, sessions, plan, undo) | частично |
 | Провайдеры и вход | Responses, Chat, Anthropic, Copilot + Bedrock/Azure/Vertex; OAuth/ключи | только Chat + ключ из env | частично |
 | MCP | `freehand mcp`, серверы из конфига, tools/call | нет | нет |
 | ACP | ACP v1 over stdio | нет | нет |
@@ -43,15 +43,15 @@
 ## CLI: что есть и чего нет
 
 Оригинал (`freehand --help`): `login, logout, status, models, sessions, trace, skills, mcp, acp, web, stats, doctor, gc, update, check` — 15 подкоманд.
-У нас: `doctor`, `sessions`, `plan`, `undo` — 4; `plan` и `undo` — наши дополнения.
+У нас: `doctor`, `models`, `mcp list`, `sessions`, `plan`, `undo` — 6; `plan` и `undo` — наши дополнения.
 
 | Есть у нас | Чего нет |
 |---|---|
 | `fh -p`, `--json`, `--provider openai-chat` | `login`, `logout`, `status`, `check` |
-| `--api-base`, `--model`, `--api-key-env` | `models`, каталог моделей, цены, окна контекста |
+| `models.json`, `default-model.json`, `--api-base`, `--model`, `--api-key-env` | цены, выбор модели в TUI, `models --sync` |
 | `--session` (alias `--resume`), `--no-session` | `-c` (последняя сессия), `--fork`, `--effort`, `-p -` (stdin) |
 | `sessions list/show/import` | `sessions export/rm`, `--all`, `--limit` |
-| `doctor`, `undo` | `trace`, `stats`, `gc`, `skills`, `mcp`, `acp`, `web`, `update` |
+| `doctor`, `undo`, `models`, `mcp list` | `trace`, `stats`, `gc`, `skills`, `mcp tools/call`, `acp`, `web`, `update` |
 
 ## TUI: клавиши и команды
 
@@ -93,18 +93,19 @@
 |---|---|
 | Цикл `turn_started → tool_start → tool_end → text → result` на mock | `tests/parity`, фикстура 0.1.3, `compare.js` |
 | `shell` вместо `bash` и Job Object на Windows | `fh-shell`, отдельные тесты; осознанное отличие порта |
-| Сессии, атомарная запись, resume, undo, импорт Python-сессии | W2, `13, 8 тестов store |
-| TUI: лента веток, две линии, шкала, снимки 80/120/160, ru/en, ASCII | W3, 40 тестов TUI |
+| Сессии, атомарная запись, resume, undo, импорт Python-сессии | W2, §13, 8 тестов store |
+| TUI: лента веток, две линии, шкала, снимки 80/120/160, ru/en, ASCII | W3, 42 теста TUI |
 | Поиск `Ctrl-R`/`Ctrl-F`, переходы, редактор, очередь, кэш | W3, живые прогоны |
-| `usage`, шкала, `--context-window`, `/model`, запись токенов | W4-срез, 83 теста |
+| `usage`, шкала, `--context-window`, `/model`, запись токенов | W4-срез, 91 тест |
 | `<context>`: environment, AGENTS/CLAUDE, skills, `/trust` | живой прогон с mock: `has_context=True`, `has_project=True` |
 | `[harness]` статусная строка после хода | тест parity: `[harness] turn 1`, `turn 2` |
+| retry/backoff на 408/429/5xx | `fh-providers`, тесты `retry_delay_is_bounded`, `retryable_statuses` |
 
 ## Приоритеты, чтобы догонять
 
 | Приоритет | Работа | Оценка |
 |---|---|---|
-| P0 | MCP-нота, Responses + retry, изображения; environment/AGENTS/skills и статусная строка уже есть | 1–3 дня |
+| P0 | MCP-нота, Responses, изображения; retry/backoff, environment/AGENTS/skills и статусная строка уже есть | 1–3 дня |
 | P1 | Остальные клавиши и 21 слэш-команда, `!`, `@`, fork/export/stats, `-c` | 5–7 дней |
 | P2 | MCP, ACP, skills, пользовательские команды, hooks, trust | 8–12 дней |
 | P3 | Web (HTTP+SSE), workbench (файлы/git/PTY), desktop | 30–45 дней |
@@ -115,7 +116,7 @@
 
 ```powershell
 uv run --project upstream freehand --help          # 15 подкоманд
-& .\target\release\fh.exe --help                    # 4 подкоманды
+& .\target\release\fh.exe --help                    # 6 подкоманд
 uv run --project upstream freehand --version        # 0.1.3
 Get-ChildItem upstream\tests -Filter test_*.py | Measure-Object
 ```

@@ -99,24 +99,40 @@ impl ChatClient {
             body["tool_choice"] = json!("auto");
         }
 
-        let mut req = self.http.post(&url).json(&body);
-        if let Some(key) = &self.api_key {
-            req = req.bearer_auth(key);
-        }
-
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| ProviderError::Network(e.to_string()))?;
-        let status = resp.status();
-        if !status.is_success() {
-            let body = resp.text().await.unwrap_or_default();
-            let body = body.chars().take(500).collect::<String>();
-            return Err(ProviderError::Http {
-                status: status.as_u16(),
-                body,
-            });
-        }
+        let mut attempt = 0u32;
+        let resp = loop {
+            let mut req = self.http.post(&url).json(&body);
+            if let Some(key) = &self.api_key {
+                req = req.bearer_auth(key);
+            }
+            match req.send().await {
+                Ok(response) if response.status().is_success() => break response,
+                Ok(response) => {
+                    let status = response.status();
+                    if attempt < MAX_RETRIES && is_retryable(status.as_u16()) {
+                        let delay = retry_delay(attempt, response.headers().get("retry-after"));
+                        attempt += 1;
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    let body = response.text().await.unwrap_or_default();
+                    let body = body.chars().take(500).collect::<String>();
+                    return Err(ProviderError::Http {
+                        status: status.as_u16(),
+                        body,
+                    });
+                }
+                Err(err) if attempt < MAX_RETRIES => {
+                    let delay = retry_delay(attempt, None);
+                    attempt += 1;
+                    tokio::time::sleep(delay).await;
+                    if attempt > MAX_RETRIES {
+                        return Err(ProviderError::Network(err.to_string()));
+                    }
+                }
+                Err(err) => return Err(ProviderError::Network(err.to_string())),
+            }
+        };
 
         let (tx, rx) = tokio::sync::mpsc::channel(64);
         tokio::spawn(async move {
@@ -209,6 +225,27 @@ async fn emit_delta(
     Ok(())
 }
 
+const MAX_RETRIES: u32 = 2;
+const RETRY_BASE: std::time::Duration = std::time::Duration::from_millis(300);
+
+fn is_retryable(status: u16) -> bool {
+    status == 408 || status == 409 || status == 429 || status >= 500
+}
+
+fn retry_delay(
+    attempt: u32,
+    retry_after: Option<&reqwest::header::HeaderValue>,
+) -> std::time::Duration {
+    if let Some(value) = retry_after {
+        if let Ok(text) = value.to_str() {
+            if let Ok(seconds) = text.trim().parse::<u64>() {
+                return std::time::Duration::from_secs(seconds.min(5));
+            }
+        }
+    }
+    RETRY_BASE * 2u32.pow(attempt.min(3))
+}
+
 fn usage_from(value: &Value) -> Option<(u64, u64)> {
     let usage = value.get("usage")?;
     let input = usage
@@ -267,6 +304,26 @@ mod tests {
     }
 
     #[test]
+    fn retry_delay_is_bounded() {
+        assert_eq!(retry_delay(0, None), std::time::Duration::from_millis(300));
+        assert_eq!(retry_delay(3, None), std::time::Duration::from_millis(2400));
+        let header = reqwest::header::HeaderValue::from_static("1");
+        assert_eq!(
+            retry_delay(0, Some(&header)),
+            std::time::Duration::from_secs(1)
+        );
+    }
+
+    #[test]
+    fn retryable_statuses() {
+        assert!(is_retryable(429));
+        assert!(is_retryable(500));
+        assert!(is_retryable(408));
+        assert!(!is_retryable(400));
+        assert!(!is_retryable(404));
+    }
+
+    #[test]
     fn usage_is_parsed() {
         let openai: Value = serde_json::from_str(
             r#"{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#,
@@ -285,5 +342,49 @@ mod tests {
         let mut d = SseDecoder::default();
         let got = d.push("data: [DONE]\r\n\r\n");
         assert_eq!(got, vec!["[DONE]".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn retries_after_500() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            for attempt in 0..2 {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let mut buffer = vec![0u8; 8192];
+                let _ = socket.read(&mut buffer).await;
+                if attempt == 0 {
+                    socket
+                        .write_all(
+                            b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n",
+                        )
+                        .await
+                        .expect("500");
+                } else {
+                    let body = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n";
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    socket.write_all(response.as_bytes()).await.expect("200");
+                }
+            }
+        });
+        let client = ChatClient::new(format!("http://{addr}/v1"), "m", None);
+        let mut rx = client.stream(&[], &[]).await.expect("stream");
+        let mut text = String::new();
+        while let Some(item) = rx.recv().await {
+            match item {
+                Ok(Delta::Text(delta)) => text.push_str(&delta),
+                Ok(_) => {}
+                Err(err) => panic!("{err}"),
+            }
+        }
+        assert_eq!(text, "ok");
+        server.await.expect("server");
     }
 }

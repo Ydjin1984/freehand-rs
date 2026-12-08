@@ -109,6 +109,21 @@ pub const CATALOG: &[Entry] = &[
         en: "Port waves",
     },
     Entry {
+        key: "models.empty",
+        ru: "models.json не найден или пуст",
+        en: "models.json is missing or empty",
+    },
+    Entry {
+        key: "models.default",
+        ru: "По умолчанию",
+        en: "Default",
+    },
+    Entry {
+        key: "mcp.empty",
+        ru: "mcp.json не найден или пуст",
+        en: "mcp.json is missing or empty",
+    },
+    Entry {
         key: "plan.w0",
         ru: "W0  каркас, локализация, CI",
         en: "W0  scaffold, i18n, CI",

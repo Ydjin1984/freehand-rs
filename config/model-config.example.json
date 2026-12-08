@@ -1,0 +1,16 @@
+{
+  "defaultModel": {
+    "provider": "davinchi",
+    "model": "Kibborg_Flash_v5.7",
+    "description": "Kibborg Flash v5.7"
+  },
+  "reasoning": {
+    "level": "medium"
+  },
+  "features": {
+    "webSearch": true,
+    "webFetch": true,
+    "context7": true,
+    "codeReviewGraph": true
+  }
+}

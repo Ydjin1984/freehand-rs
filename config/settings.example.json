@@ -1,0 +1,8 @@
+{
+  "modelThinkingLevels": {
+    "provider/model": "high"
+  },
+  "enabledModels": [
+    "provider/*"
+  ]
+}

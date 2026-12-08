@@ -1,0 +1,418 @@
+//! Рабочие конфиги в корне проекта: models.json, default-model.json, settings.json, mcp.json.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde::Deserialize;
+use serde_json::Value;
+
+/// Описание модели из models.json.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ModelInfo {
+    /// Идентификатор.
+    pub id: String,
+    /// Отображаемое имя.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Поддерживает reasoning.
+    #[serde(default)]
+    pub reasoning: Option<bool>,
+    /// Окно контекста.
+    #[serde(default, rename = "contextWindow")]
+    pub context_window: Option<u64>,
+    /// Максимум выходных токенов.
+    #[serde(default, rename = "maxTokens")]
+    pub max_tokens: Option<u64>,
+    /// Типы входа.
+    #[serde(default)]
+    pub input: Vec<String>,
+}
+
+/// Провайдер из models.json.
+#[derive(Clone, Deserialize)]
+pub struct ProviderConfig {
+    /// Имя.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Корень API.
+    #[serde(default, rename = "baseUrl")]
+    pub base_url: Option<String>,
+    /// Тип API.
+    #[serde(default)]
+    pub api: Option<String>,
+    /// Ключ (локальный файл, не коммитится).
+    #[serde(default, rename = "apiKey")]
+    pub api_key: Option<String>,
+    /// Модели.
+    #[serde(default)]
+    pub models: Vec<ModelInfo>,
+}
+
+/// models.json.
+#[derive(Default, Deserialize)]
+struct ModelsFile {
+    #[serde(default)]
+    providers: BTreeMap<String, ProviderConfig>,
+}
+
+/// default-model.json.
+#[derive(Default, Deserialize)]
+struct DefaultFile {
+    #[serde(default, rename = "defaultModel")]
+    default_model: Option<DefaultModel>,
+}
+
+/// Выбранная по умолчанию модель.
+#[derive(Clone, Deserialize)]
+pub struct DefaultModel {
+    /// Провайдер.
+    #[serde(default)]
+    pub provider: Option<String>,
+    /// Модель.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Корень API.
+    #[serde(default, rename = "baseUrl")]
+    pub base_url: Option<String>,
+    /// Тип API.
+    #[serde(default)]
+    pub api: Option<String>,
+    /// Ключ.
+    #[serde(default, rename = "apiKey")]
+    pub api_key: Option<String>,
+    /// Окно контекста.
+    #[serde(default, rename = "contextWindow")]
+    pub context_window: Option<u64>,
+    /// Максимум выходных токенов.
+    #[serde(default, rename = "maxTokens")]
+    pub max_tokens: Option<u64>,
+}
+
+/// settings.json.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Settings {
+    /// Разрешённые модели (glob-префиксы).
+    #[serde(default, rename = "enabledModels")]
+    pub enabled_models: Vec<String>,
+    /// Уровни reasoning по модели.
+    #[serde(default, rename = "modelThinkingLevels")]
+    pub thinking_levels: BTreeMap<String, String>,
+}
+
+/// MCP-сервер из mcp.json (без заголовков и секретов).
+#[derive(Debug, Clone)]
+pub struct McpServer {
+    /// Имя.
+    pub name: String,
+    /// URL (для HTTP).
+    pub url: Option<String>,
+    /// Описание.
+    pub description: Option<String>,
+}
+
+/// Рабочая конфигурация проекта.
+#[derive(Clone, Default)]
+pub struct Workspace {
+    /// Провайдеры и модели.
+    pub providers: BTreeMap<String, ProviderConfig>,
+    /// Модель по умолчанию.
+    pub default: Option<DefaultModel>,
+    /// Настройки.
+    pub settings: Settings,
+    /// MCP-серверы.
+    pub mcp: Vec<McpServer>,
+}
+
+/// Результат выбора модели/ключа.
+#[derive(Clone)]
+pub struct Resolved {
+    /// Провайдер.
+    pub provider: String,
+    /// Модель.
+    pub model: String,
+    /// Корень API.
+    pub base_url: String,
+    /// Тип API.
+    pub api: String,
+    /// Ключ.
+    pub api_key: Option<String>,
+    /// Окно контекста.
+    pub context_window: Option<u64>,
+}
+
+impl Workspace {
+    /// Найти корень с конфигами вверх по дереву и загрузить его.
+    pub fn discover(start: &Path) -> Self {
+        let mut current = start.to_path_buf();
+        loop {
+            if current.join("models.json").is_file() || current.join("default-model.json").is_file()
+            {
+                return Self::load(&current);
+            }
+            if !current.pop() {
+                break;
+            }
+        }
+        Self::load(start)
+    }
+
+    /// Загрузить файлы из корня проекта. Отсутствующие файлы — пустые значения.
+    pub fn load(root: &Path) -> Self {
+        let models: ModelsFile = read_json(&root.join("models.json")).unwrap_or_default();
+        let default = read_json::<DefaultFile>(&root.join("default-model.json"))
+            .ok()
+            .and_then(|file| file.default_model)
+            .or_else(|| read_lenient_default(&root.join("model-config.json")));
+        let settings: Settings = read_json(&root.join("settings.json")).unwrap_or_default();
+        let mcp = read_mcp(&root.join("mcp.json"));
+        Self {
+            providers: models.providers,
+            default,
+            settings,
+            mcp,
+        }
+    }
+
+    /// Разрешённые модели с учётом settings.enabledModels.
+    pub fn enabled(&self) -> Vec<(&str, &ProviderConfig, &ModelInfo)> {
+        let mut out = Vec::new();
+        for (provider_id, provider) in &self.providers {
+            for model in &provider.models {
+                let full = format!("{provider_id}/{}", model.id);
+                if self.settings.enabled_models.is_empty()
+                    || self
+                        .settings
+                        .enabled_models
+                        .iter()
+                        .any(|pattern| glob_match(pattern, &full))
+                {
+                    out.push((provider_id.as_str(), provider, model));
+                }
+            }
+        }
+        out
+    }
+
+    /// Выбрать модель: CLI > env > default-model > первая из models.json.
+    pub fn resolve(
+        &self,
+        model: Option<&str>,
+        base_url: Option<&str>,
+        key_env: Option<&str>,
+    ) -> Option<Resolved> {
+        let default = self.default.as_ref();
+        let mut provider_id = default.and_then(|d| d.provider.clone());
+        let mut model_id = model
+            .map(str::to_string)
+            .or_else(|| default.and_then(|d| d.model.clone()))
+            .or_else(|| std::env::var("FREEHAND_MODEL").ok());
+
+        if model_id.is_none() {
+            if let Some(first) = self.enabled().into_iter().next() {
+                provider_id = Some(first.0.to_string());
+                model_id = Some(first.2.id.clone());
+            }
+        }
+        let model_id = model_id.unwrap_or_else(|| "gpt-4o-mini".to_string());
+
+        let explicit_model = model.is_some() || std::env::var("FREEHAND_MODEL").is_ok();
+        let by_model = self
+            .providers
+            .iter()
+            .find(|(_, provider)| provider.models.iter().any(|item| item.id == model_id))
+            .map(|(id, provider)| (id.clone(), provider.clone()));
+        let (mut provider_id, mut provider) = if explicit_model {
+            match &by_model {
+                Some((id, provider)) => (Some(id.clone()), Some(provider.clone())),
+                None => (provider_id, None),
+            }
+        } else {
+            (
+                provider_id.clone(),
+                provider_id
+                    .as_ref()
+                    .and_then(|id| self.providers.get(id))
+                    .cloned(),
+            )
+        };
+        if provider.is_none() {
+            if let Some((id, found)) = by_model {
+                provider_id = Some(id);
+                provider = Some(found);
+            }
+        }
+
+        let base = base_url
+            .map(str::to_string)
+            .or_else(|| default.and_then(|d| d.base_url.clone()))
+            .or_else(|| provider.as_ref().and_then(|p| p.base_url.clone()))
+            .or_else(|| std::env::var("FREEHAND_API_BASE").ok())
+            .or_else(|| std::env::var("OPENAI_CHAT_API_BASE").ok())?;
+
+        let api = default
+            .and_then(|d| d.api.clone())
+            .or_else(|| provider.as_ref().and_then(|p| p.api.clone()))
+            .unwrap_or_else(|| "openai-completions".to_string());
+
+        let key = key_env
+            .and_then(|name| std::env::var(name).ok())
+            .filter(|key| !key.trim().is_empty())
+            .or_else(|| default.and_then(|d| d.api_key.clone()))
+            .or_else(|| provider.as_ref().and_then(|p| p.api_key.clone()));
+
+        let context_window = default.and_then(|d| d.context_window).or_else(|| {
+            provider
+                .as_ref()
+                .and_then(|p| p.models.iter().find(|m| m.id == model_id))
+                .and_then(|m| m.context_window)
+        });
+
+        Some(Resolved {
+            provider: provider_id.unwrap_or_else(|| "davinchi".to_string()),
+            model: model_id,
+            base_url: base,
+            api,
+            api_key: key,
+            context_window,
+        })
+    }
+
+    /// Есть ли модель в каталоге.
+    pub fn has_model(&self, model: &str) -> bool {
+        self.providers
+            .values()
+            .any(|provider| provider.models.iter().any(|item| item.id == model))
+    }
+}
+
+fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, serde_json::Error> {
+    let text = std::fs::read_to_string(path).map_err(serde_json::Error::io)?;
+    let start = text.find('{').unwrap_or(0);
+    serde_json::from_str(&text[start..])
+}
+
+fn read_lenient_default(path: &Path) -> Option<DefaultModel> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let start = text.find('{')?;
+    let value: Value = serde_json::from_str(&text[start..]).ok()?;
+    let default = value.get("defaultModel")?;
+    serde_json::from_value::<DefaultModel>(default.clone()).ok()
+}
+
+fn read_mcp(path: &Path) -> Vec<McpServer> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return Vec::new();
+    };
+    let Some(servers) = value.get("mcpServers").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    servers
+        .iter()
+        .map(|(name, server)| McpServer {
+            name: name.clone(),
+            url: server
+                .get("url")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            description: server
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        })
+        .collect()
+}
+
+fn glob_match(pattern: &str, value: &str) -> bool {
+    if pattern == "*" {
+        return true;
+    }
+    match pattern.strip_suffix('*') {
+        Some(prefix) => value.starts_with(prefix),
+        None => pattern == value,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("fh-workspace-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        dir
+    }
+
+    #[test]
+    fn loads_models_and_default() {
+        let dir = temp("models");
+        std::fs::write(
+            dir.join("models.json"),
+            r#"{"providers":{"p":{"baseUrl":"http://x/v1","api":"openai-completions","apiKey":"k","models":[{"id":"m","contextWindow":100}]}}}"#,
+        )
+        .expect("models");
+        std::fs::write(
+            dir.join("default-model.json"),
+            r#"{"defaultModel":{"provider":"p","model":"m"}}"#,
+        )
+        .expect("default");
+        let workspace = Workspace::load(&dir);
+        let resolved = workspace.resolve(None, None, None).expect("resolve");
+        assert_eq!(resolved.model, "m");
+        assert_eq!(resolved.base_url, "http://x/v1");
+        assert_eq!(resolved.api_key.as_deref(), Some("k"));
+        assert_eq!(resolved.context_window, Some(100));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn model_config_is_read_leniently() {
+        let dir = temp("lenient");
+        std::fs::write(
+            dir.join("model-config.json"),
+            "# comment\n$(date)\n{\"defaultModel\":{\"provider\":\"p\",\"model\":\"m\"}}",
+        )
+        .expect("config");
+        let workspace = Workspace::load(&dir);
+        assert_eq!(
+            workspace.default.and_then(|d| d.model).as_deref(),
+            Some("m")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mcp_names_are_listed_without_secrets() {
+        let dir = temp("mcp");
+        std::fs::write(
+            dir.join("mcp.json"),
+            r#"{"mcpServers":{"context7":{"url":"https://x","headers":{"Authorization":"secret"}}}}"#,
+        )
+        .expect("mcp");
+        let workspace = Workspace::load(&dir);
+        assert_eq!(workspace.mcp.len(), 1);
+        assert_eq!(workspace.mcp[0].name, "context7");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn discovers_configs_in_a_parent() {
+        let root = temp("discover");
+        let child = root.join("a").join("b");
+        std::fs::create_dir_all(&child).expect("child");
+        std::fs::write(
+            root.join("default-model.json"),
+            r#"{"defaultModel":{"provider":"p","model":"m"}}"#,
+        )
+        .expect("default");
+        let workspace = Workspace::discover(&child);
+        assert_eq!(
+            workspace.default.and_then(|d| d.model).as_deref(),
+            Some("m")
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

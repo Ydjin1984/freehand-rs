@@ -8,6 +8,7 @@
 **Карта проекта:** [PROJECT_MAP.md](PROJECT_MAP.md) — с чего начинать любую задачу.
 **План порта:** [PLAN.md](PLAN.md) — контракты, волны, сроки, критерии готовности.
 **Паритет с оригиналом:** [docs/parity.md](docs/parity.md) — что уже совпадает, что частично и что ещё не начато (аудит 0.1.3).
+**Конфигурация:** [docs/config.md](docs/config.md) — `models.json`, `default-model.json`, `settings.json`, `mcp.json` в корне проекта; шаблоны — в [config/](config/).
 **Макет TUI:** [docs/tui-reference.md](docs/tui-reference.md) — единственный эталон интерфейса терминала (W3).
 **Правила для агентов:** [AGENTS.md](AGENTS.md).
 
@@ -22,6 +23,8 @@
 **W3 в работе.** Крейт `fh-tui` (ratatui/crossterm): шапка, лента веток по `turn_id`/`call_id`, две линии вокруг ввода, строка статуса со шкалой контекста, прокрутка, отмена, `Ctrl-O`, поиск по истории `Ctrl-R`, поиск по ленте `Ctrl-F`, переходы по веткам `Alt-↑`/`Alt-↓`, внешний редактор `Ctrl-G`, команды `/quit`/`/help`, очередь сообщений во время хода и справка `?`. Лента рисуется по видимым строкам, завершённые ветки кэшируются. Проверено в отдельном окне PowerShell: ввод с клавиатуры, `echo hi`, Ctrl-D, вывод 5000 строк за 2.2 с. `fh` без аргументов в терминале открывает интерфейс, в конвейере печатает справку. Шкала контекста получает `usage` от провайдера, если задано `--context-window`, а `/model` меняет модель следующих запросов. Снимки 80/120/160 колонок, ru/en, ASCII и без цвета — в `crates/fh-tui/tests/snapshots`; клавиши — [docs/usage.md](docs/usage.md).
 
 **Паритет:** из 13 крупных групп оригинала ни одна не закрыта полностью: 9 частично, 4 не начаты. Контекст первого сообщения уже собирается: environment, `AGENTS.md`/`CLAUDE.md` и skills; по умолчанию `trust: always` — инструкции читаются в любой папке запуска. Остались MCP-нота, статусная строка, Responses/retry и изображения; подробности — [docs/parity.md](docs/parity.md).
+
+**Конфиги проекта.** `fh` читает `models.json`, `default-model.json`, `model-config.json`, `settings.json` и `mcp.json` из корня; `fh models` показывает каталог и default, `fh mcp list` — серверы. Ключи не коммитятся: файлы в `.gitignore`, шаблоны — в `config/`.
 
 **P0-срез W3/W4.** В первое сообщение добавлен `<context>`: environment (cwd, ОС, shell, дата, git root), пользовательский и проектные `AGENTS.md`/`CLAUDE.md`, список skills. Политика доверия — `/trust always|ask`, по умолчанию `always` (любая папка); настройка в `~/.freehand-rs/config.json`. После каждого хода модель получает статусную строку `[harness] turn ... | context ... | total in/out ... | elapsed`. `/trust always|ask` хранится в `config.json`; `/elevate` перезапускает `fh` через UAC, а `"elevate": true` делает это при старте (UAC всё равно обязателен — тихого админа без службы Windows не даёт). Провайдер `openai-chat` присылает `usage` (`stream_options.include_usage`), метр TUI обновляет шкалу и пишет `input_tokens`/`output_tokens` в `.state/meta.json`. Окно контекста задаётся `--context-window <N>`; `Alt-P` подставляет `/model `, команда `/model <имя>` меняет модель. Осталось: Responses по WebSocket, Anthropic, Copilot, gateway, лимиты, DPAPI и каталог моделей.
 

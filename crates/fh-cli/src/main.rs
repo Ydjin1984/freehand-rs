@@ -14,7 +14,7 @@ use fh_core::{AgentConfig, SeqEvent, ShellExecutor};
 use fh_i18n::{tr, Lang};
 use fh_providers::ChatClient;
 use fh_shell::ShellConfig;
-use fh_store::{SnapshotError, Store};
+use fh_store::{SnapshotError, Store, Workspace};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Parser, Debug)]
@@ -57,9 +57,9 @@ struct Cli {
     #[arg(long = "model")]
     model: Option<String>,
 
-    /// Имя переменной окружения с ключом
-    #[arg(long = "api-key-env", default_value = "OPENAI_API_KEY")]
-    api_key_env: String,
+    /// Имя переменной окружения с ключом (по умолчанию OPENAI_API_KEY)
+    #[arg(long = "api-key-env")]
+    api_key_env: Option<String>,
 
     /// Максимум ходов
     #[arg(long = "max-turns", default_value_t = 100)]
@@ -107,6 +107,14 @@ enum Cmd {
     Doctor,
     /// Показать волны порта и их статус
     Plan,
+    /// Модели из models.json/default-model.json
+    Models,
+    /// MCP-серверы из mcp.json
+    Mcp {
+        /// Действие
+        #[command(subcommand)]
+        action: McpCmd,
+    },
     /// Сессии: список, показ, импорт копии Python-сессии
     Sessions {
         /// Действие
@@ -128,6 +136,12 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+}
+
+#[derive(Subcommand, Debug)]
+enum McpCmd {
+    /// Список серверов из mcp.json
+    List,
 }
 
 #[derive(Subcommand, Debug)]
@@ -196,6 +210,15 @@ fn main() {
     match (&cli.command, &cli.task) {
         (Some(Cmd::Doctor), _) => doctor(lang),
         (Some(Cmd::Plan), _) => plan(lang),
+        (Some(Cmd::Models), _) => {
+            std::process::exit(models_cmd(lang));
+        }
+        (Some(Cmd::Mcp { action }), _) => {
+            let code = match action {
+                McpCmd::List => mcp_list(lang),
+            };
+            std::process::exit(code);
+        }
         (Some(Cmd::Sessions { action }), _) => {
             std::process::exit(sessions_cmd(lang, action));
         }
@@ -232,6 +255,8 @@ fn print_help(lang: Lang) {
             println!("Команды:");
             println!("  doctor   Проверить окружение: оболочки, каталог данных, кодировку");
             println!("  plan     Показать волны порта и их статус");
+            println!("  models   Модели из models.json/default-model.json");
+            println!("  mcp list  MCP-серверы из mcp.json");
             println!("  sessions list            Список сессий");
             println!("  sessions show <id>       Показать сессию и последние сообщения");
             println!("  sessions import <id>     Импортировать копию Python-сессии");
@@ -270,6 +295,8 @@ fn print_help(lang: Lang) {
             println!("Commands:");
             println!("  doctor   Check the environment: shells, data directory, encoding");
             println!("  plan     Show the port waves and their status");
+            println!("  models   Models from models.json/default-model.json");
+            println!("  mcp list  MCP servers from mcp.json");
             println!("  sessions list            List sessions");
             println!("  sessions show <id>       Show a session and its last messages");
             println!("  sessions import <id>     Import a copy of a Python session");
@@ -306,6 +333,56 @@ fn mark(ok: bool) -> &'static str {
     } else {
         "[-]"
     }
+}
+
+fn models_cmd(lang: Lang) -> i32 {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let workspace = Workspace::discover(&cwd);
+    if workspace.providers.is_empty() {
+        println!("{}", tr(lang, "models.empty"));
+        return 1;
+    }
+    if let Some(default) = &workspace.default {
+        let provider = default.provider.as_deref().unwrap_or("-");
+        let model = default.model.as_deref().unwrap_or("-");
+        println!("{}: {provider}/{model}", tr(lang, "models.default"));
+    }
+    for (provider_id, provider, model) in workspace.enabled() {
+        let name = model.name.as_deref().unwrap_or(&model.id);
+        let context = model
+            .context_window
+            .map(|window| format!("  {window} ctx"))
+            .unwrap_or_default();
+        println!(
+            "{provider_id}/{}  {name}{context}  [{}]",
+            model.id,
+            provider.api.as_deref().unwrap_or("?")
+        );
+    }
+    0
+}
+
+fn mcp_list(lang: Lang) -> i32 {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let workspace = Workspace::discover(&cwd);
+    if workspace.mcp.is_empty() {
+        println!("{}", tr(lang, "mcp.empty"));
+        return 0;
+    }
+    for server in workspace.mcp {
+        let url = server.url.unwrap_or_default();
+        match server.description {
+            Some(description) if !description.is_empty() => {
+                println!(
+                    "{}  {url}
+  {description}",
+                    server.name
+                )
+            }
+            _ => println!("{}  {url}", server.name),
+        }
+    }
+    0
 }
 
 fn which(cmd: &str) -> bool {
@@ -428,34 +505,31 @@ fn plan(lang: Lang) {
 }
 
 fn run_tui(cli: &Cli, lang: Lang) -> i32 {
-    if cli.provider != "openai-chat" {
-        eprintln!(
-            "Провайдер {} в W3 не поддержан: используйте openai-chat.",
-            cli.provider
-        );
-        return 2;
-    }
-    let api_base = cli
-        .api_base
-        .clone()
-        .or_else(|| std::env::var("FREEHAND_API_BASE").ok())
-        .or_else(|| std::env::var("OPENAI_CHAT_API_BASE").ok());
-    let Some(api_base) = api_base else {
-        eprintln!("Не задан --api-base (или FREEHAND_API_BASE).");
-        return 2;
-    };
-    let model = cli
-        .model
-        .clone()
-        .or_else(|| std::env::var("FREEHAND_MODEL").ok())
-        .unwrap_or_else(|| "gpt-4o-mini".to_string());
-    let api_key = std::env::var(&cli.api_key_env)
-        .ok()
-        .filter(|key| !key.trim().is_empty());
     let cwd = cli
         .cwd
         .clone()
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let workspace = Workspace::discover(&cwd);
+    let Some(resolved) = workspace.resolve(
+        cli.model.as_deref(),
+        cli.api_base.as_deref(),
+        cli.api_key_env.as_deref(),
+    ) else {
+        eprintln!("Не заданы модель и API: проверьте models.json/default-model.json или --model/--api-base.");
+        return 2;
+    };
+    if cli.provider != "openai-chat"
+        || !matches!(resolved.api.as_str(), "openai-completions" | "openai-chat")
+    {
+        eprintln!(
+            "Провайдер {} ({}) пока не поддержан: нужен openai-completions.",
+            resolved.provider, resolved.api
+        );
+        return 2;
+    }
+    let api_base = resolved.base_url;
+    let model = resolved.model;
+    let api_key = resolved.api_key;
 
     let store = Store::new();
     let session = match &cli.session {
@@ -477,7 +551,7 @@ fn run_tui(cli: &Cli, lang: Lang) -> i32 {
         api_key,
         cwd,
         max_turns: cli.max_turns,
-        context_window: cli.context_window,
+        context_window: cli.context_window.or(resolved.context_window),
         color,
         ascii: cli.ascii,
         session,
@@ -517,38 +591,31 @@ fn run_cli(cli: &Cli, lang: Lang, task: &str) -> i32 {
 }
 
 async fn run_task_async(cli: &Cli, lang: Lang, task: &str) -> i32 {
-    if cli.provider != "openai-chat" {
-        eprintln!(
-            "Провайдер {} в W1 не поддержан: используйте openai-chat.",
-            cli.provider
-        );
-        return 2;
-    }
-
-    let api_base = cli
-        .api_base
-        .clone()
-        .or_else(|| std::env::var("FREEHAND_API_BASE").ok())
-        .or_else(|| std::env::var("OPENAI_CHAT_API_BASE").ok());
-    let Some(api_base) = api_base else {
-        eprintln!("Не задан --api-base (или FREEHAND_API_BASE).");
-        return 2;
-    };
-
-    let model = cli
-        .model
-        .clone()
-        .or_else(|| std::env::var("FREEHAND_MODEL").ok())
-        .unwrap_or_else(|| "gpt-4o-mini".to_string());
-
-    let api_key = std::env::var(&cli.api_key_env)
-        .ok()
-        .filter(|k| !k.trim().is_empty());
-
     let mut workdir = cli
         .cwd
         .clone()
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let workspace = Workspace::discover(&workdir);
+    let Some(resolved) = workspace.resolve(
+        cli.model.as_deref(),
+        cli.api_base.as_deref(),
+        cli.api_key_env.as_deref(),
+    ) else {
+        eprintln!("Не заданы модель и API: проверьте models.json/default-model.json или --model/--api-base.");
+        return 2;
+    };
+    if cli.provider != "openai-chat"
+        || !matches!(resolved.api.as_str(), "openai-completions" | "openai-chat")
+    {
+        eprintln!(
+            "Провайдер {} ({}) пока не поддержан: нужен openai-completions.",
+            resolved.provider, resolved.api
+        );
+        return 2;
+    }
+    let api_base = resolved.base_url;
+    let model = resolved.model;
+    let api_key = resolved.api_key;
 
     let store = Store::new();
     let mut opened: Option<fh_store::Session> = None;

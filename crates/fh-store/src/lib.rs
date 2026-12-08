@@ -8,11 +8,13 @@ mod config;
 mod import;
 mod session;
 mod snapshot;
+mod workspace;
 
 pub use config::{Config, Trust};
 pub use import::ImportReport;
 pub use session::{Session, SessionInfo, SessionRow, Store};
 pub use snapshot::{ChangeRow, SnapshotError, SnapshotId, Snapshots, UndoReport};
+pub use workspace::{McpServer, ModelInfo, ProviderConfig, Resolved, Settings, Workspace};
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
