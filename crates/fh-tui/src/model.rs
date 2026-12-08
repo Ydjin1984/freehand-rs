@@ -3,6 +3,8 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use ratatui::text::Line;
+
 use fh_core::Event;
 use fh_i18n::{plural_ru, tr, Lang};
 
@@ -237,6 +239,30 @@ pub struct Branch {
     pub turn: u32,
     /// Сколько ходов занял прогон.
     pub turns: u32,
+    /// Версия для кэша отрисовки.
+    pub revision: u64,
+}
+
+/// Кэш готовых строк ветки.
+#[derive(Debug)]
+pub struct CachedBranch {
+    /// Версия ветки, для которой построены строки.
+    pub revision: u64,
+    /// Строки ветки без разделителя.
+    pub lines: Vec<Line<'static>>,
+}
+
+/// Поиск по истории ввода (Ctrl-R).
+#[derive(Debug, Default)]
+pub struct Search {
+    /// Запрос.
+    pub query: String,
+    /// Индексы истории, новые первыми.
+    pub matches: Vec<usize>,
+    /// Текущее совпадение.
+    pub index: usize,
+    /// Что было в поле до поиска.
+    pub previous: String,
 }
 
 /// Состояние интерфейса.
@@ -280,6 +306,14 @@ pub struct App {
     pub queued: VecDeque<String>,
     /// Открыта справка по клавишам.
     pub show_help: bool,
+    /// Поиск по истории.
+    pub search: Option<Search>,
+    /// Начала веток в строках ленты (обновляет рендер).
+    pub branch_offsets: Vec<usize>,
+    /// Кэш строк завершённых веток.
+    pub feed_cache: Vec<CachedBranch>,
+    /// Ширина, для которой собран кэш.
+    pub cache_width: usize,
 }
 impl App {
     /// Новое состояние.
@@ -304,6 +338,10 @@ impl App {
             note: None,
             queued: VecDeque::new(),
             show_help: false,
+            search: None,
+            branch_offsets: Vec::new(),
+            feed_cache: Vec::new(),
+            cache_width: 0,
         }
     }
 
@@ -320,6 +358,7 @@ impl App {
     pub fn begin(&mut self, prompt: &str) {
         for branch in &mut self.branches {
             branch.done = true;
+            branch.revision = branch.revision.wrapping_add(1);
         }
         self.branches.push(Branch {
             prompt: prompt.to_string(),
@@ -327,6 +366,7 @@ impl App {
             done: false,
             turn: 0,
             turns: 0,
+            revision: 0,
         });
         self.running = true;
         self.cancelling = false;
@@ -356,6 +396,7 @@ impl App {
                             done: false,
                         }),
                     }
+                    branch.revision = branch.revision.wrapping_add(1);
                 }
             }
             Event::ToolStarted {
@@ -372,6 +413,7 @@ impl App {
                         stderr: String::new(),
                         expanded: false,
                     })));
+                    branch.revision = branch.revision.wrapping_add(1);
                 }
             }
             Event::ToolFinished {
@@ -399,6 +441,7 @@ impl App {
             Event::TurnFinished { .. } => {
                 if let Some(branch) = self.active_branch_mut() {
                     mark_assistant_done(branch);
+                    branch.revision = branch.revision.wrapping_add(1);
                 }
             }
             Event::Result { text, turns } => {
@@ -421,12 +464,14 @@ impl App {
                     mark_assistant_done(branch);
                     branch.done = true;
                     branch.turns = *turns;
+                    branch.revision = branch.revision.wrapping_add(1);
                 }
                 self.running = false;
             }
             Event::Error { message } => {
                 if let Some(branch) = self.active_branch_mut() {
                     branch.entries.push(Entry::Error(message.clone()));
+                    branch.revision = branch.revision.wrapping_add(1);
                 }
                 self.running = false;
             }
@@ -436,14 +481,20 @@ impl App {
     /// Полный вывод вызова (для Ctrl-O).
     pub fn on_output(&mut self, call_id: &str, stdout: &str, stderr: &str) {
         for branch in self.branches.iter_mut().rev() {
+            let mut found = false;
             for entry in branch.entries.iter_mut().rev() {
                 if let Entry::Tool(tool) = entry {
                     if tool.call_id == call_id {
                         tool.stdout = stdout.to_string();
                         tool.stderr = stderr.to_string();
-                        return;
+                        found = true;
+                        break;
                     }
                 }
+            }
+            if found {
+                branch.revision = branch.revision.wrapping_add(1);
+                return;
             }
         }
     }
@@ -464,6 +515,7 @@ impl App {
         if let Some(branch) = self.active_branch_mut() {
             mark_assistant_done(branch);
             branch.done = true;
+            branch.revision = branch.revision.wrapping_add(1);
         }
         self.running = false;
         self.cancelling = false;
@@ -471,13 +523,19 @@ impl App {
 
     fn finish_tool(&mut self, call_id: &str, done: ToolDone) {
         for branch in self.branches.iter_mut().rev() {
+            let mut found = false;
             for entry in branch.entries.iter_mut().rev() {
                 if let Entry::Tool(tool) = entry {
                     if tool.call_id == call_id {
-                        tool.done = Some(done);
-                        return;
+                        tool.done = Some(done.clone());
+                        found = true;
+                        break;
                     }
                 }
+            }
+            if found {
+                branch.revision = branch.revision.wrapping_add(1);
+                return;
             }
         }
     }
@@ -485,11 +543,17 @@ impl App {
     /// Раскрыть или свернуть последний вызов (Ctrl-O).
     pub fn toggle_expand(&mut self) {
         for branch in self.branches.iter_mut().rev() {
+            let mut found = false;
             for entry in branch.entries.iter_mut().rev() {
                 if let Entry::Tool(tool) = entry {
                     tool.expanded = !tool.expanded;
-                    return;
+                    found = true;
+                    break;
                 }
+            }
+            if found {
+                branch.revision = branch.revision.wrapping_add(1);
+                return;
             }
         }
     }
@@ -581,6 +645,122 @@ impl App {
     /// Очистить очередь.
     pub fn clear_queue(&mut self) {
         self.queued.clear();
+    }
+
+    /// Открыть поиск по истории. false — истории нет.
+    pub fn search_open(&mut self) -> bool {
+        if self.history.is_empty() {
+            return false;
+        }
+        self.search = Some(Search {
+            query: String::new(),
+            matches: (0..self.history.len()).rev().collect(),
+            index: 0,
+            previous: self.input.text(),
+        });
+        true
+    }
+
+    /// Добавить символ в запрос поиска.
+    pub fn search_push(&mut self, ch: char) {
+        if let Some(search) = &mut self.search {
+            search.query.push(ch);
+        }
+        self.search_refresh();
+    }
+
+    /// Удалить символ из запроса.
+    pub fn search_backspace(&mut self) {
+        if let Some(search) = &mut self.search {
+            search.query.pop();
+        }
+        self.search_refresh();
+    }
+
+    /// Следующее совпадение.
+    pub fn search_next(&mut self) {
+        if let Some(search) = &mut self.search {
+            if !search.matches.is_empty() {
+                search.index = (search.index + 1) % search.matches.len();
+            }
+        }
+    }
+
+    /// Текущее совпадение.
+    pub fn search_match(&self) -> Option<&str> {
+        let search = self.search.as_ref()?;
+        let index = *search.matches.get(search.index)?;
+        self.history.get(index).map(String::as_str)
+    }
+
+    /// Принять совпадение в поле ввода.
+    pub fn search_accept(&mut self) -> bool {
+        let Some(search) = self.search.take() else {
+            return false;
+        };
+        let Some(index) = search.matches.get(search.index) else {
+            self.input.set(&search.previous);
+            return false;
+        };
+        let text = self.history[*index].clone();
+        self.input.set(&text);
+        true
+    }
+
+    /// Отменить поиск и вернуть прежний ввод.
+    pub fn search_cancel(&mut self) {
+        if let Some(search) = self.search.take() {
+            self.input.set(&search.previous);
+        }
+    }
+
+    fn search_refresh(&mut self) {
+        let Some(query) = self
+            .search
+            .as_ref()
+            .map(|search| search.query.to_lowercase())
+        else {
+            return;
+        };
+        let matches: Vec<usize> = (0..self.history.len())
+            .rev()
+            .filter(|index| self.history[*index].to_lowercase().contains(&query))
+            .collect();
+        if let Some(search) = &mut self.search {
+            search.matches = matches;
+            search.index = 0;
+        }
+    }
+
+    /// Перейти к предыдущей или следующей ветке.
+    pub fn jump_branch(&mut self, direction: i32) {
+        if self.branch_offsets.is_empty() {
+            return;
+        }
+        let current = if self.follow {
+            self.max_scroll
+        } else {
+            self.scroll
+        };
+        let mut index = self
+            .branch_offsets
+            .iter()
+            .rposition(|offset| *offset <= current)
+            .unwrap_or(0);
+        let at_start = self.branch_offsets[index] == current;
+        if direction < 0 {
+            if at_start && index > 0 {
+                index -= 1;
+            }
+        } else if index + 1 < self.branch_offsets.len() {
+            index += 1;
+        } else {
+            self.follow = true;
+            self.scroll = self.max_scroll;
+            return;
+        }
+        self.follow = false;
+        self.scroll = self.branch_offsets[index];
     }
 }
 
@@ -770,5 +950,56 @@ mod tests {
         app.begin("второй");
         assert_eq!(app.branches.len(), 2);
         assert!(app.branches[0].done);
+    }
+
+    #[test]
+    fn history_search_walks_matches() {
+        let mut app = App::new(Lang::Ru, "m", "c");
+        app.remember("первый");
+        app.remember("второй");
+        app.remember("третий");
+        assert!(app.search_open());
+        app.search_push('в');
+        assert_eq!(app.search_match(), Some("второй"));
+        app.search_next();
+        assert_eq!(app.search_match(), Some("первый"));
+        assert!(app.search_accept());
+        assert_eq!(app.input.text(), "первый");
+        assert!(app.search.is_none());
+    }
+
+    #[test]
+    fn search_cancel_restores_input() {
+        let mut app = App::new(Lang::Ru, "m", "c");
+        app.remember("старое");
+        app.input.insert_str("черновик");
+        assert!(app.search_open());
+        app.search_push('с');
+        app.search_cancel();
+        assert_eq!(app.input.text(), "черновик");
+        assert!(app.search.is_none());
+    }
+
+    #[test]
+    fn search_without_history_does_not_open() {
+        let mut app = App::new(Lang::Ru, "m", "c");
+        assert!(!app.search_open());
+        assert!(app.search.is_none());
+    }
+
+    #[test]
+    fn branch_jumps_follow_offsets() {
+        let mut app = App::new(Lang::Ru, "m", "c");
+        app.branch_offsets = vec![0, 5, 10];
+        app.max_scroll = 20;
+        app.scroll = 10;
+        app.follow = false;
+        app.jump_branch(-1);
+        assert_eq!(app.scroll, 5);
+        app.jump_branch(1);
+        assert_eq!(app.scroll, 10);
+        app.jump_branch(1);
+        assert!(app.follow);
+        assert_eq!(app.scroll, 20);
     }
 }

@@ -204,6 +204,35 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
         }
         return Action::None;
     }
+    if app.search.is_some() {
+        match key.code {
+            KeyCode::Enter => {
+                app.search_accept();
+                return Action::None;
+            }
+            KeyCode::Esc => {
+                app.search_cancel();
+                return Action::None;
+            }
+            KeyCode::Char('r') if ctrl => {
+                app.search_next();
+                return Action::None;
+            }
+            KeyCode::Char('') => {
+                app.search_next();
+                return Action::None;
+            }
+            KeyCode::Backspace => {
+                app.search_backspace();
+                return Action::None;
+            }
+            KeyCode::Char(ch) if !ctrl && !alt => {
+                app.search_push(ch);
+                return Action::None;
+            }
+            _ => return Action::None,
+        }
+    }
     match key.code {
         // Некоторые терминалы (и ConPTY) отдают управляющие байты как символы.
         KeyCode::Char('\u{3}') => {
@@ -276,6 +305,14 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
                 Action::None
             }
         }
+        KeyCode::Up if alt || ctrl => {
+            app.jump_branch(-1);
+            Action::None
+        }
+        KeyCode::Down if alt || ctrl => {
+            app.jump_branch(1);
+            Action::None
+        }
         KeyCode::Up => {
             app.history_prev();
             Action::None
@@ -315,6 +352,18 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
         }
         KeyCode::PageDown => {
             app.page_down(10);
+            Action::None
+        }
+        KeyCode::Char('r') if ctrl => {
+            if !app.search_open() {
+                app.note = Some(tr(app.lang, "tui.search.none").to_string());
+            }
+            Action::None
+        }
+        KeyCode::Char('') => {
+            if !app.search_open() {
+                app.note = Some(tr(app.lang, "tui.search.none").to_string());
+            }
             Action::None
         }
         KeyCode::Char('?') if !ctrl && !alt && app.input.is_empty() && !app.running => {
@@ -499,5 +548,37 @@ mod tests {
         handle_key(&mut app, key(KeyCode::Char('?'), KeyModifiers::NONE));
         assert!(!app.show_help);
         assert_eq!(app.input.text(), "x?");
+    }
+
+    #[test]
+    fn ctrl_r_searches_history() {
+        let mut app = App::new(Lang::Ru, "m", "c");
+        app.remember("раз");
+        app.remember("два");
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Char('r'), KeyModifiers::CONTROL)),
+            Action::None
+        );
+        assert!(app.search.is_some());
+        handle_key(&mut app, key(KeyCode::Char('д'), KeyModifiers::NONE));
+        assert_eq!(app.search_match(), Some("два"));
+        handle_key(&mut app, key(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.input.text(), "два");
+    }
+
+    #[test]
+    fn alt_up_jumps_between_branches() {
+        let mut app = App::new(Lang::Ru, "m", "c");
+        app.branch_offsets = vec![0, 5, 10];
+        app.max_scroll = 20;
+        app.scroll = 10;
+        app.follow = false;
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Up, KeyModifiers::ALT)),
+            Action::None
+        );
+        assert_eq!(app.scroll, 5);
+        handle_key(&mut app, key(KeyCode::Down, KeyModifiers::ALT));
+        assert_eq!(app.scroll, 10);
     }
 }

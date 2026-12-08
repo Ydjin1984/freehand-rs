@@ -12,4 +12,4 @@ pub use model::{
     duration_text, output_text, percent_text, plural_lines, App, Branch, Entry, Theme, ToolDone,
     ToolView,
 };
-pub use render::{feed_lines, render, render_at};
+pub use render::{render, render_at};

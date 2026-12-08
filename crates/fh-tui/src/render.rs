@@ -12,7 +12,8 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use fh_i18n::tr;
 
 use crate::model::{
-    context_bar, duration_text, output_text, percent_text, App, Branch, Entry, Theme, ToolView,
+    context_bar, duration_text, output_text, percent_text, App, Branch, CachedBranch, Entry, Theme,
+    ToolView,
 };
 
 /// Отрисовать кадр.
@@ -24,7 +25,11 @@ pub fn render(frame: &mut Frame, app: &mut App, theme: Theme) {
 pub fn render_at(frame: &mut Frame, app: &mut App, theme: Theme, now: Instant) {
     let area = frame.area();
     let width = area.width as usize;
-    let input_height = (app.input.line_count() as u16).clamp(1, 5);
+    let input_height = if app.search.is_some() {
+        2
+    } else {
+        (app.input.line_count() as u16).clamp(1, 5)
+    };
     let layout = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(1),
@@ -37,17 +42,8 @@ pub fn render_at(frame: &mut Frame, app: &mut App, theme: Theme, now: Instant) {
 
     frame.render_widget(Paragraph::new(header(app, theme, width)), layout[0]);
 
-    let lines = feed_lines(app, theme, width, now);
     let height = layout[1].height as usize;
-    let max_scroll = lines.len().saturating_sub(height);
-    app.max_scroll = max_scroll;
-    if app.follow {
-        app.scroll = max_scroll;
-    } else {
-        app.scroll = app.scroll.min(max_scroll);
-    }
-    let start = app.scroll;
-    let visible: Vec<Line> = lines.into_iter().skip(start).take(height).collect();
+    let (visible, _offsets, _total) = feed_window(app, theme, width, height, now);
     frame.render_widget(Paragraph::new(visible), layout[1]);
 
     frame.render_widget(Paragraph::new(rule(theme, width)), layout[2]);
@@ -58,7 +54,7 @@ pub fn render_at(frame: &mut Frame, app: &mut App, theme: Theme, now: Instant) {
     frame.render_widget(Paragraph::new(rule(theme, width)), layout[4]);
     frame.render_widget(Paragraph::new(status_line(app, theme, width)), layout[5]);
 
-    if !app.show_help {
+    if !app.show_help && app.search.is_none() {
         let (line_index, column) = input_cursor(app, width);
         let x = layout[3].x + column as u16;
         let y = layout[3].y + line_index as u16;
@@ -227,36 +223,136 @@ fn status_line(app: &App, theme: Theme, width: usize) -> Line<'static> {
     ])
 }
 
-/// Строки ленты.
-pub fn feed_lines(app: &App, theme: Theme, width: usize, now: Instant) -> Vec<Line<'static>> {
+fn branch_lines(
+    app: &App,
+    theme: Theme,
+    width: usize,
+    branch: &Branch,
+    now: Instant,
+) -> Vec<Line<'static>> {
     let mut out = Vec::new();
-    for (index, branch) in app.branches.iter().enumerate() {
-        if index > 0 {
-            out.push(Line::default());
-        }
-        push_prompt(&mut out, app, theme, width, branch);
-        let last = branch.entries.len().saturating_sub(1);
-        for (entry_index, entry) in branch.entries.iter().enumerate() {
-            let close = branch.done && entry_index == last;
-            match entry {
-                Entry::Assistant { text, .. } => {
-                    push_assistant(&mut out, app, theme, width, text, close);
-                }
-                Entry::Tool(tool) => {
-                    push_tool(&mut out, app, theme, width, tool, close, now);
-                }
-                Entry::Error(message) => {
-                    push_error(&mut out, app, theme, width, message, close);
-                }
+    push_prompt(&mut out, app, theme, width, branch);
+    let last = branch.entries.len().saturating_sub(1);
+    for (entry_index, entry) in branch.entries.iter().enumerate() {
+        let close = branch.done && entry_index == last;
+        match entry {
+            Entry::Assistant { text, .. } => {
+                push_assistant(&mut out, app, theme, width, text, close);
+            }
+            Entry::Tool(tool) => {
+                push_tool(&mut out, app, theme, width, tool, close, now);
+            }
+            Entry::Error(message) => {
+                push_error(&mut out, app, theme, width, message, close);
             }
         }
     }
-    if let Some(note) = &app.note {
-        for line in wrap(note, width) {
-            out.push(Line::from(Span::styled(line, dim(theme))));
+    out
+}
+
+/// Обновить кэш веток: завершённые пересобираются только при изменении.
+fn refresh_cache(app: &mut App, theme: Theme, width: usize, now: Instant) {
+    if app.cache_width != width {
+        app.feed_cache.clear();
+        app.cache_width = width;
+    }
+    while app.feed_cache.len() < app.branches.len() {
+        app.feed_cache.push(CachedBranch {
+            revision: u64::MAX,
+            lines: Vec::new(),
+        });
+    }
+    app.feed_cache.truncate(app.branches.len());
+    let rebuild: Vec<usize> = app
+        .branches
+        .iter()
+        .enumerate()
+        .filter_map(|(index, branch)| {
+            let running = branch
+                .entries
+                .iter()
+                .any(|entry| matches!(entry, Entry::Tool(tool) if tool.done.is_none()));
+            let cached = &app.feed_cache[index];
+            if running || cached.revision != branch.revision {
+                Some(index)
+            } else {
+                None
+            }
+        })
+        .collect();
+    for index in rebuild {
+        let lines = branch_lines(app, theme, width, &app.branches[index], now);
+        app.feed_cache[index] = CachedBranch {
+            revision: app.branches[index].revision,
+            lines,
+        };
+    }
+}
+
+/// Видимые строки ленты: собираются только для окна прокрутки.
+fn feed_window(
+    app: &mut App,
+    theme: Theme,
+    width: usize,
+    height: usize,
+    now: Instant,
+) -> (Vec<Line<'static>>, Vec<usize>, usize) {
+    refresh_cache(app, theme, width, now);
+    let mut offsets = Vec::with_capacity(app.feed_cache.len());
+    let mut position = 0usize;
+    for (index, cached) in app.feed_cache.iter().enumerate() {
+        if index > 0 {
+            position += 1;
+        }
+        offsets.push(position);
+        position += cached.lines.len();
+    }
+    let note_lines: Vec<Line> = match &app.note {
+        Some(note) => wrap(note, width)
+            .into_iter()
+            .map(|line| Line::from(Span::styled(line, dim(theme))))
+            .collect(),
+        None => Vec::new(),
+    };
+    let total = position + note_lines.len();
+    let max_scroll = total.saturating_sub(height);
+    app.max_scroll = max_scroll;
+    if app.follow {
+        app.scroll = max_scroll;
+    } else {
+        app.scroll = app.scroll.min(max_scroll);
+    }
+    app.branch_offsets = offsets.clone();
+
+    let start = app.scroll;
+    let end = (start + height).min(total);
+    let mut out = Vec::new();
+    for (index, cached) in app.feed_cache.iter().enumerate() {
+        let branch_start = offsets[index];
+        if index > 0 && branch_start > 0 {
+            let separator = branch_start - 1;
+            if separator >= start && separator < end {
+                out.push(Line::default());
+            }
+        }
+        let from = start.max(branch_start);
+        let to = end.min(branch_start + cached.lines.len());
+        if from < to {
+            out.extend(
+                cached.lines[from - branch_start..to - branch_start]
+                    .iter()
+                    .cloned(),
+            );
         }
     }
-    out
+    if !note_lines.is_empty() && position < end {
+        let from = start.saturating_sub(position).min(note_lines.len());
+        let to = (end - position).min(note_lines.len());
+        if from < to {
+            out.extend(note_lines[from..to].iter().cloned());
+        }
+    }
+    (out, offsets, total)
 }
 
 fn mark(theme: Theme, close: bool) -> &'static str {
@@ -497,6 +593,25 @@ fn tail(text: &str, max: usize) -> String {
 }
 
 fn input_lines(app: &App, theme: Theme, width: usize, height: usize) -> Vec<Line<'static>> {
+    if let Some(search) = &app.search {
+        let available = width.saturating_sub(2);
+        let label = tr(app.lang, "tui.search");
+        let first = format!("{label}: {}", search.query);
+        let second = match app.search_match() {
+            Some(text) => text.to_string(),
+            None => tr(app.lang, "tui.search.none").to_string(),
+        };
+        return vec![
+            Line::from(vec![
+                Span::styled("> ".to_string(), dim(theme)),
+                Span::styled(truncate(&first, available, theme), Style::new()),
+            ]),
+            Line::from(vec![
+                Span::styled("  ".to_string(), dim(theme)),
+                Span::styled(truncate(&second, available, theme), dim(theme)),
+            ]),
+        ];
+    }
     let placeholder = placeholder(app.lang);
     let text = app.input.text();
     let available = width.saturating_sub(2);

@@ -384,6 +384,16 @@ pub const CATALOG: &[Entry] = &[
         en: "Enter — send\nEsc — stop or clear the input\nCtrl-C — stop; when idle, quit\nCtrl-D — quit\nCtrl-O — full tool output\nCtrl-L — redraw\nPgUp / PgDn — scroll the feed\n↑ / ↓ — input history\nAlt+Enter / Ctrl-J — new line\n? — this help",
     },
     Entry {
+        key: "tui.search",
+        ru: "Поиск",
+        en: "Search",
+    },
+    Entry {
+        key: "tui.search.none",
+        ru: "нет совпадений",
+        en: "no matches",
+    },
+    Entry {
         key: "error.unknown_key",
         ru: "неизвестный ключ строки",
         en: "unknown string key",

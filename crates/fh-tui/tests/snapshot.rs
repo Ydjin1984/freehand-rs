@@ -365,3 +365,17 @@ fn help_overlay() {
         &render_text(&mut app, 120, 30, Theme::default()),
     );
 }
+
+#[test]
+fn history_search() {
+    let mut app = App::new(Lang::Ru, "model", "D:\\work");
+    app.remember("создай note.txt");
+    app.remember("проверь процесс");
+    assert!(app.search_open());
+    app.search_push('п');
+    app.search_push('р');
+    check(
+        "history_search",
+        &render_text(&mut app, 120, 12, Theme::default()),
+    );
+}
