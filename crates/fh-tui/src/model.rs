@@ -367,6 +367,10 @@ pub struct App {
     pub turn_cached: u64,
     /// Цены модели за миллион токенов.
     pub pricing: Option<Pricing>,
+    /// Команда !/!!, ожидающая исполнения.
+    pub shell_request: Option<(String, bool)>,
+    /// Вывод !command для следующего сообщения.
+    pub shared_output: Option<String>,
     /// Стоимость текущего хода.
     pub turn_cost: f64,
     /// Стоимость всех ходов.
@@ -441,6 +445,8 @@ impl App {
             turn_output: 0,
             turn_cached: 0,
             pricing: None,
+            shell_request: None,
+            shared_output: None,
             turn_cost: 0.0,
             total_cost: 0.0,
             trust: Trust::Always,

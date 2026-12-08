@@ -67,7 +67,7 @@
 | `Alt-P` как picker | у нас только подстановка `/model ` |
 
 Команды: у оригинала 25 (`/model`, `/effort`, `/thinking`, `/theme`, `/resume`, `/init`, `/review`, `/context`, `/skills`, `/diff`, `/undo`, `/copy`, `/fork`, `/vim`, `/mouse`, `/export`, `/status`, `/usage`, `/new`, `/rename`, `/mcp`, `/login`, `/logout`, `/help`, `/quit`).
-У нас 19: `/quit`, `/exit`, `/help`, `/model`, `/trust`, `/elevate`, `/status`, `/usage`, `/mcp`, `/skills`, `/copy`, `/diff`, `/init`, `/review`, `/context`, `/theme`, `/mouse`, `/export`, `/rename`. Также нет `!`/`!!`, `@`-файлов, автодополнения и пользовательских команд.
+У нас 19: `/quit`, `/exit`, `/help`, `/model`, `/trust`, `/elevate`, `/status`, `/usage`, `/mcp`, `/skills`, `/copy`, `/diff`, `/init`, `/review`, `/context`, `/theme`, `/mouse`, `/export`, `/rename`. Также нет `@`-файлов, автодополнения и пользовательских команд; `!`/`!!` уже есть.
 
 ## Модельный контекст: самый важный разрыв
 

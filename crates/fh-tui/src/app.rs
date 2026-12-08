@@ -62,6 +62,10 @@ enum UiEvent {
         output_tokens: u64,
         cached_tokens: u64,
     },
+    ShellDone {
+        output: String,
+        share: bool,
+    },
     Done(Result<String, String>),
 }
 
@@ -164,6 +168,43 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
                                 } else {
                                     app.input.clear();
                                     cancel = start_turn(&mut app, &options, &tx, prompt);
+                                }
+                            }
+                            Action::Shell => {
+                                if let Some((command, share)) = app.shell_request.take() {
+                                    let cwd = if options.session.info().cwd.trim().is_empty() {
+                                        options.cwd.clone()
+                                    } else {
+                                        PathBuf::from(&options.session.info().cwd)
+                                    };
+                                    let tx = tx.clone();
+                                    tokio::spawn(async move {
+                                        let cfg = ShellConfig {
+                                            cwd,
+                                            timeout: Duration::from_secs(120),
+                                            ..ShellConfig::default()
+                                        };
+                                        let result = fh_shell::run(
+                                            &command,
+                                            &cfg,
+                                            CancellationToken::new(),
+                                        )
+                                        .await;
+                                        let mut output = result.stdout;
+                                        if !result.stderr.is_empty() {
+                                            if !output.is_empty() {
+                                                output.push('\n');
+                                            }
+                                            output.push_str(&result.stderr);
+                                        }
+                                        if let Some(reason) = result.outcome.reason() {
+                                            output.push_str(&format!("\n[{reason}]"));
+                                        }
+                                        if output.trim().is_empty() {
+                                            output = "(нет вывода)".to_string();
+                                        }
+                                        let _ = tx.send(UiEvent::ShellDone { output, share });
+                                    });
                                 }
                             }
                             Action::Context => {
@@ -282,6 +323,12 @@ fn apply(app: &mut App, event: UiEvent, session: &Session) {
             output_tokens,
             cached_tokens,
         } => app.add_usage(input_tokens, output_tokens, cached_tokens),
+        UiEvent::ShellDone { output, share } => {
+            if share {
+                app.shared_output = Some(output.clone());
+            }
+            app.note = Some(output);
+        }
         UiEvent::Done(result) => {
             let turns = app.last_turns;
             if result.is_ok() && turns > 0 {
@@ -304,6 +351,7 @@ enum Action {
     Trust,
     Elevate,
     Prompt(&'static str),
+    Shell,
     Context,
     Theme,
     Mouse,
@@ -543,6 +591,17 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
             Action::None
         }
         KeyCode::Enter => {
+            let input = app.input.text();
+            let trimmed = input.trim();
+            if !app.running && trimmed.starts_with('!') {
+                let share = !trimmed.starts_with("!!");
+                let command = trimmed.trim_start_matches('!').trim().to_string();
+                if !command.is_empty() {
+                    app.input.clear();
+                    app.shell_request = Some((command, share));
+                    return Action::Shell;
+                }
+            }
             if app.running {
                 if app.input.is_empty() {
                     app.note = Some(tr(app.lang, "tui.busy").to_string());
@@ -1251,7 +1310,10 @@ fn start_turn(
         timeout: Duration::from_secs(120),
         ..ShellConfig::default()
     };
-    let task = prompt.to_string();
+    let mut task = prompt.to_string();
+    if let Some(output) = app.shared_output.take() {
+        task = format!("Output of my earlier shell command:\n\n{output}\n\n{prompt}");
+    }
     app.remember(prompt);
     app.begin(prompt);
 
