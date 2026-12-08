@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fh_providers::{ChatClient, Delta, ProviderError};
 use fh_shell::{Outcome, RunResult, ShellConfig, ShellMode};
@@ -86,6 +86,8 @@ pub struct AgentConfig {
     pub usage_sink: Option<UsageSink>,
     /// Контекст первого сообщения: среда, инструкции, skills.
     pub context: String,
+    /// Добавлять статусную строку после каждого хода.
+    pub status_line: bool,
 }
 
 impl Default for AgentConfig {
@@ -99,6 +101,7 @@ impl Default for AgentConfig {
             session_dir: None,
             usage_sink: None,
             context: String::new(),
+            status_line: true,
         }
     }
 }
@@ -254,8 +257,14 @@ pub async fn run_task_with(
     write_transcript(&cfg.transcript_path, &messages)?;
 
     let mut seq = 0u64;
+    let started = Instant::now();
+    let mut model_calls = 0u64;
+    let mut input_tokens = 0u64;
+    let mut output_tokens = 0u64;
+    let mut last_context = 0u64;
 
     for turn in 1..=cfg.max_turns {
+        model_calls = model_calls.saturating_add(1);
         let checkpoint = snapshots.as_ref().and_then(|snaps| {
             snaps
                 .checkpoint(&format!("turn {turn}"), Some(turn))
@@ -315,11 +324,14 @@ pub async fn run_task_with(
                 }
                 Ok(Delta::Finish(_)) => {}
                 Ok(Delta::Usage {
-                    input_tokens,
-                    output_tokens,
+                    input_tokens: request_input,
+                    output_tokens: request_output,
                 }) => {
+                    input_tokens = input_tokens.saturating_add(request_input);
+                    output_tokens = output_tokens.saturating_add(request_output);
+                    last_context = request_input;
                     if let Some(sink) = &cfg.usage_sink {
-                        sink.report(input_tokens, output_tokens);
+                        sink.report(request_input, request_output);
                     }
                 }
                 Err(err) => {
@@ -339,6 +351,15 @@ pub async fn run_task_with(
         // Модель закончила без инструментов — это финальный ответ.
         if calls.is_empty() {
             messages.push(json!({ "role": "assistant", "content": text }));
+            append_status(
+                &mut messages,
+                cfg,
+                model_calls,
+                last_context,
+                input_tokens,
+                output_tokens,
+                started,
+            );
             write_transcript(&cfg.transcript_path, &messages)?;
             finish_snapshot(snapshots.as_ref(), checkpoint.as_ref());
             emit(on_event, &mut seq, Event::TurnFinished { turn_id: turn });
@@ -485,6 +506,15 @@ pub async fn run_task_with(
             );
         }
 
+        append_status(
+            &mut messages,
+            cfg,
+            model_calls,
+            last_context,
+            input_tokens,
+            output_tokens,
+            started,
+        );
         write_transcript(&cfg.transcript_path, &messages)?;
         finish_snapshot(snapshots.as_ref(), checkpoint.as_ref());
         emit(on_event, &mut seq, Event::TurnFinished { turn_id: turn });
@@ -517,6 +547,30 @@ pub async fn run_task_with(
         },
     );
     Err(AgentError::Stream("max_turns".into()))
+}
+
+fn append_status(
+    messages: &mut Vec<Value>,
+    cfg: &AgentConfig,
+    turn: u64,
+    context: u64,
+    input: u64,
+    output: u64,
+    started: Instant,
+) {
+    if !cfg.status_line {
+        return;
+    }
+    let seconds = started.elapsed().as_secs_f64();
+    let elapsed = if seconds < 60.0 {
+        format!("{seconds:.1} s")
+    } else {
+        format!("{:.1} min", seconds / 60.0)
+    };
+    let note = format!(
+        "[harness] turn {turn} | context {context} tokens | total in {input} out {output} | {elapsed} elapsed"
+    );
+    messages.push(json!({ "role": "user", "content": note }));
 }
 
 /// Строка режима оболочки для CLI.

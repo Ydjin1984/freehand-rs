@@ -139,10 +139,19 @@ fn run_saves_session_and_resume_passes_history() {
         std::fs::read_to_string(home.join("sessions").join(&id).join("transcript.json"))
             .expect("транскрипт");
     let messages: Vec<Value> = serde_json::from_str(&transcript).expect("json");
-    assert_eq!(messages.len(), 3, "system, user, assistant: {transcript}");
+    assert_eq!(
+        messages.len(),
+        4,
+        "system, user, assistant, status: {transcript}"
+    );
     let first_user = messages[1]["content"].as_str().expect("текст");
     assert!(first_user.starts_with("<context>"), "{first_user}");
     assert!(first_user.ends_with("первый вопрос"), "{first_user}");
+    assert_eq!(messages[3]["role"], "user");
+    assert!(messages[3]["content"]
+        .as_str()
+        .unwrap()
+        .starts_with("[harness] turn 1"));
 
     let second = fh()
         .env("FREEHAND_HOME", &home)

@@ -11,7 +11,7 @@
 Главное, чего не хватает для поведения «как оригинал»:
 
 1. Контекст первого сообщения: environment, `AGENTS.md`/`CLAUDE.md`, skills — уже есть; MCP-нота ещё нет, статусной строки нет.
-2. Статусная строка после хода (turn, context, tokens, cost, elapsed), которую видит модель.
+2. Статусная строка после хода (turn, context, tokens, elapsed) — уже есть; cost/cached пока нет.
 3. Провайдеры: Responses, Anthropic, Copilot, Bedrock/Azure/Vertex; у нас только `openai-chat`.
 4. MCP, ACP, skills, пользовательские команды, hooks, trust — нет.
 5. Веб-интерфейс, desktop, workbench (файлы, git, терминалы) — нет.
@@ -98,12 +98,13 @@
 | Поиск `Ctrl-R`/`Ctrl-F`, переходы, редактор, очередь, кэш | W3, живые прогоны |
 | `usage`, шкала, `--context-window`, `/model`, запись токенов | W4-срез, 83 теста |
 | `<context>`: environment, AGENTS/CLAUDE, skills, `/trust` | живой прогон с mock: `has_context=True`, `has_project=True` |
+| `[harness]` статусная строка после хода | тест parity: `[harness] turn 1`, `turn 2` |
 
 ## Приоритеты, чтобы догонять
 
 | Приоритет | Работа | Оценка |
 |---|---|---|
-| P0 | MCP-нота, статусная строка, Responses + retry, изображения; environment/AGENTS/skills уже есть | 2–4 дня |
+| P0 | MCP-нота, Responses + retry, изображения; environment/AGENTS/skills и статусная строка уже есть | 1–3 дня |
 | P1 | Остальные клавиши и 21 слэш-команда, `!`, `@`, fork/export/stats, `-c` | 5–7 дней |
 | P2 | MCP, ACP, skills, пользовательские команды, hooks, trust | 8–12 дней |
 | P3 | Web (HTTP+SSE), workbench (файлы/git/PTY), desktop | 30–45 дней |

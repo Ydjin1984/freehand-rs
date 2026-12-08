@@ -160,7 +160,7 @@ async fn chronology_and_transcript_are_deterministic() {
     // Транскрипт: system, user, assistant(tool_calls), tool, assistant(final).
     let raw = std::fs::read_to_string(&transcript).expect("транскрипт");
     let messages: Vec<serde_json::Value> = serde_json::from_str(&raw).expect("json");
-    assert_eq!(messages.len(), 5, "ожидалось 5 сообщений, получено: {raw}");
+    assert_eq!(messages.len(), 7, "ожидалось 7 сообщений, получено: {raw}");
     assert_eq!(messages[0]["role"], "system");
     assert_eq!(messages[1]["role"], "user");
     assert_eq!(messages[2]["role"], "assistant");
@@ -171,7 +171,17 @@ async fn chronology_and_transcript_are_deterministic() {
         .as_str()
         .unwrap()
         .contains("outcome: exited"));
-    assert_eq!(messages[4]["content"], "готово");
+    assert_eq!(messages[4]["role"], "user");
+    assert!(messages[4]["content"]
+        .as_str()
+        .unwrap()
+        .starts_with("[harness] turn 1"));
+    assert_eq!(messages[5]["content"], "готово");
+    assert_eq!(messages[6]["role"], "user");
+    assert!(messages[6]["content"]
+        .as_str()
+        .unwrap()
+        .starts_with("[harness] turn 2"));
 
     let _ = std::fs::remove_file(transcript);
 }
