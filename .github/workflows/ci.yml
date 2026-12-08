@@ -11,7 +11,7 @@ env:
 
 jobs:
   build:
-    name: Windows
+    name: Сборка и тесты (stable)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -33,3 +33,16 @@ jobs:
 
       - name: Сборка
         run: cargo build --workspace --release
+
+  msrv:
+    name: Минимальная версия Rust (1.85)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@1.85.0
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Сборка на MSRV
+        run: cargo check --workspace
