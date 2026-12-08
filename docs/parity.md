@@ -43,7 +43,7 @@
 ## CLI: что есть и чего нет
 
 Оригинал (`freehand --help`): `login, logout, status, models, sessions, trace, skills, mcp, acp, web, stats, doctor, gc, update, check` — 15 подкоманд.
-У нас: `doctor`, `models`, `status`, `skills`, `stats`, `check`, `mcp`, `sessions`, `plan`, `undo` — 10 верхних подкоманд; `plan` и `undo` — наши дополнения.
+У нас: `doctor`, `models`, `status`, `skills`, `stats`, `check`, `trace`, `gc`, `mcp`, `sessions`, `plan`, `undo` — 12 верхних подкоманд; `plan` и `undo` — наши дополнения.
 
 | Есть у нас | Чего нет |
 |---|---|
@@ -51,7 +51,7 @@
 | `models.json`, `default-model.json`, `--api-base`, `--model`, `--api-key-env` | цены, выбор модели в TUI, `models --sync` |
 | `--session` (alias `--resume`), `--no-session` | `-c` (последняя сессия), `--fork`, `--effort`, `-p -` (stdin) |
 | `sessions list/show/import/export/rm` | `--all`, `--limit` |
-| `doctor`, `undo`, `models`, `status`, `skills`, `stats`, `check`, `sessions export/rm`, `mcp list/tools/call` | `trace`, `gc`, `acp`, `web`, `update` |
+| `doctor`, `undo`, `models`, `status`, `skills`, `stats`, `check`, `trace`, `gc`, `sessions export/rm`, `mcp list/tools/call` | `acp`, `web`, `update` |
 
 ## TUI: клавиши и команды
 

@@ -13,6 +13,8 @@ fh stats
 fh check
 fh sessions export <id>
 fh sessions rm <id> --yes
+fh trace <id>
+fh gc --dry-run
 fh
 
 Для шкалы контекста укажите окно модели:

@@ -128,6 +128,20 @@ enum Cmd {
     },
     /// Живая проверка провайдера крошечным запросом
     Check,
+    /// Показать запросы и ответы сессии
+    Trace {
+        /// Идентификатор или его префикс (по умолчанию последняя)
+        id: Option<String>,
+        /// Машинный вывод
+        #[arg(long)]
+        json: bool,
+    },
+    /// Очистить старые временные файлы и корзину
+    Gc {
+        /// Только показать, ничего не удаляя
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// MCP-серверы из mcp.json
     Mcp {
         /// Действие
@@ -268,6 +282,10 @@ fn main() {
         (Some(Cmd::Skills), _) => skills_command(lang, &cli),
         (Some(Cmd::Stats { json }), _) => stats_command(*json),
         (Some(Cmd::Check), _) => std::process::exit(check_command(lang, &cli)),
+        (Some(Cmd::Trace { id, json }), _) => {
+            std::process::exit(trace_command(lang, id.as_deref(), *json))
+        }
+        (Some(Cmd::Gc { dry_run }), _) => std::process::exit(gc_command(*dry_run)),
         (Some(Cmd::Mcp { action }), _) => {
             let code = match action {
                 McpCmd::List => mcp_list(lang),
@@ -322,6 +340,8 @@ fn print_help(lang: Lang) {
   skills   Skills, которые видит модель
   stats [--json]  Расход токенов по сессиям
   check    Живая проверка провайдера
+  trace [id] [--json]  Запросы и ответы сессии
+  gc [--dry-run]  Очистить старые временные файлы
   mcp list  MCP-серверы из mcp.json"
             );
             println!("  mcp tools <сервер> [инструмент]  инструменты и схема");
@@ -375,6 +395,8 @@ fn print_help(lang: Lang) {
   skills   Skills the model sees here
   stats [--json]  Token use per session
   check    Live provider check
+  trace [id] [--json]  Session requests and replies
+  gc [--dry-run]  Clean old temporary files
   mcp list  MCP servers from mcp.json"
             );
             println!("  mcp tools <server> [tool]  tools and schema");
@@ -1560,6 +1582,130 @@ async fn check_async(lang: Lang, cli: &Cli) -> i32 {
         resolved.model,
         text.trim()
     );
+    0
+}
+
+fn trace_command(lang: Lang, id: Option<&str>, json: bool) -> i32 {
+    let store = Store::new();
+    let id = match id {
+        Some(id) => id.to_string(),
+        None => match store.list() {
+            Ok(rows) => match rows.first() {
+                Some(row) => row.id.clone(),
+                None => {
+                    println!("{}", tr(lang, "sessions.empty"));
+                    return 0;
+                }
+            },
+            Err(err) => {
+                eprintln!("{err}");
+                return 2;
+            }
+        },
+    };
+    match store.read(&id) {
+        Ok((row, messages)) => {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "session": row,
+                        "messages": messages,
+                    }))
+                    .unwrap_or_default()
+                );
+                return 0;
+            }
+            println!("{} {}", tr(lang, "sessions.show.title"), row.id);
+            for (index, message) in messages.iter().enumerate() {
+                let role = message
+                    .get("role")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("?");
+                let text = message_text(message);
+                println!();
+                println!("[{}] {}:", index + 1, role_label(lang, role));
+                if !text.is_empty() {
+                    println!("{text}");
+                }
+                if let Some(calls) = message.get("tool_calls").and_then(|value| value.as_array()) {
+                    for call in calls {
+                        let name = call
+                            .get("function")
+                            .and_then(|function| function.get("name"))
+                            .and_then(|value| value.as_str())
+                            .unwrap_or("?");
+                        let args = call
+                            .get("function")
+                            .and_then(|function| function.get("arguments"))
+                            .and_then(|value| value.as_str())
+                            .unwrap_or("");
+                        println!("  tool_call: {name} {args}");
+                    }
+                }
+            }
+            0
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            2
+        }
+    }
+}
+
+fn gc_command(dry_run: bool) -> i32 {
+    let cutoff = std::time::SystemTime::now()
+        .checked_sub(std::time::Duration::from_secs(7 * 24 * 60 * 60))
+        .unwrap_or(std::time::UNIX_EPOCH);
+    let mut roots = vec![(fh_store::home().join("trash"), true)];
+    roots.push((std::env::temp_dir(), false));
+    let mut removed = 0usize;
+    let mut bytes = 0u64;
+    for (root, all) in roots {
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !all && !name.starts_with("fh-") {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            let Ok(modified) = meta.modified() else {
+                continue;
+            };
+            if modified > cutoff {
+                continue;
+            }
+            let size = if meta.is_file() { meta.len() } else { 0 };
+            println!(
+                "{}{}",
+                if dry_run { "would remove " } else { "remove " },
+                path.display()
+            );
+            if !dry_run {
+                let result = if meta.is_dir() {
+                    std::fs::remove_dir_all(&path)
+                } else {
+                    std::fs::remove_file(&path)
+                };
+                if result.is_err() {
+                    eprintln!("не удалось удалить {}", path.display());
+                    continue;
+                }
+            }
+            removed += 1;
+            bytes = bytes.saturating_add(size);
+        }
+    }
+    if dry_run {
+        println!("будет удалено: {removed} объектов, ~{bytes} байт");
+    } else {
+        println!("удалено: {removed} объектов, ~{bytes} байт");
+    }
     0
 }
 
