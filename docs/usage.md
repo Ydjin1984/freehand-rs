@@ -135,7 +135,9 @@ fh mcp tools context7
 fh mcp tools context7 resolve-library-id
 fh mcp call context7 resolve-library-id '{"libraryName":"tokio","query":"spawn"}'
 fh mcp resources context7
+fh mcp read context7 'file:///x'
 fh mcp prompts context7
+fh mcp prompt context7 p
 ```
 
 Модель получает `<mcp>` с именами серверов и командами; вызывает их через `shell`. Для stdio используй `command`, `args` и `env` в `mcp.json`.

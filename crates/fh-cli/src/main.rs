@@ -199,6 +199,14 @@ enum McpCmd {
     Resources { server: String },
     /// Промпты сервера
     Prompts { server: String },
+    /// Прочитать ресурс
+    Read { server: String, uri: String },
+    /// Получить промпт
+    Prompt {
+        server: String,
+        name: String,
+        arguments: Option<String>,
+    },
     /// Вызвать инструмент сервера
     Call {
         /// Имя сервера
@@ -313,6 +321,12 @@ fn main() {
                 McpCmd::Tools { server, tool } => mcp_tools(server, tool.as_deref()),
                 McpCmd::Resources { server } => mcp_resources(server),
                 McpCmd::Prompts { server } => mcp_prompts(server),
+                McpCmd::Read { server, uri } => mcp_read(server, uri),
+                McpCmd::Prompt {
+                    server,
+                    name,
+                    arguments,
+                } => mcp_prompt(server, name, arguments.as_deref()),
                 McpCmd::Call {
                     server,
                     tool,
@@ -372,7 +386,9 @@ fn print_help(lang: Lang) {
             println!(
                 "  mcp tools <сервер> [инструмент]  инструменты и схема
   mcp resources <сервер>  ресурсы
-  mcp prompts <сервер>  промпты"
+  mcp prompts <сервер>  промпты
+  mcp read <сервер> <uri>  прочитать ресурс
+  mcp prompt <сервер> <имя> [json]  получить промпт"
             );
             println!("  mcp call <сервер> <инструмент> '<json>'  вызвать инструмент");
             println!("  sessions list            Список сессий");
@@ -433,7 +449,9 @@ fn print_help(lang: Lang) {
             println!(
                 "  mcp tools <server> [tool]  tools and schema
   mcp resources <server>  resources
-  mcp prompts <server>  prompts"
+  mcp prompts <server>  prompts
+  mcp read <server> <uri>  read a resource
+  mcp prompt <server> <name> [json]  get a prompt"
             );
             println!("  mcp call <server> <tool> '<json>'  call a tool");
             println!("  sessions list            List sessions");
@@ -669,6 +687,102 @@ fn mcp_initialize(server: &McpServer) -> Result<(), String> {
         }),
     )?;
     Ok(())
+}
+
+fn mcp_read(name: &str, uri: &str) -> i32 {
+    let server = match find_mcp(name) {
+        Ok(server) => server,
+        Err(err) => {
+            eprintln!("{err}");
+            return 1;
+        }
+    };
+    let value = match if server.command.is_some() {
+        mcp_stdio_request(&server, "resources/read", json!({"uri": uri}))
+    } else {
+        if let Err(err) = mcp_initialize(&server) {
+            eprintln!("{err}");
+            return 1;
+        }
+        mcp_request(&server, "resources/read", json!({"uri": uri}))
+    } {
+        Ok(value) => value,
+        Err(err) => {
+            eprintln!("{err}");
+            return 1;
+        }
+    };
+    if let Some(contents) = value["result"]["contents"].as_array() {
+        for item in contents {
+            if let Some(text) = item["text"].as_str() {
+                println!("{text}");
+            } else {
+                println!("{}", serde_json::to_string_pretty(item).unwrap_or_default());
+            }
+        }
+    } else {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&value["result"]).unwrap_or_default()
+        );
+    }
+    0
+}
+
+fn mcp_prompt(name: &str, prompt: &str, arguments: Option<&str>) -> i32 {
+    let server = match find_mcp(name) {
+        Ok(server) => server,
+        Err(err) => {
+            eprintln!("{err}");
+            return 1;
+        }
+    };
+    let arguments: Value = match arguments {
+        Some(text) => match serde_json::from_str(text) {
+            Ok(value) => value,
+            Err(err) => {
+                eprintln!("аргументы не JSON: {err}");
+                return 1;
+            }
+        },
+        None => json!({}),
+    };
+    let value = match if server.command.is_some() {
+        mcp_stdio_request(
+            &server,
+            "prompts/get",
+            json!({"name": prompt, "arguments": arguments}),
+        )
+    } else {
+        if let Err(err) = mcp_initialize(&server) {
+            eprintln!("{err}");
+            return 1;
+        }
+        mcp_request(
+            &server,
+            "prompts/get",
+            json!({"name": prompt, "arguments": arguments}),
+        )
+    } {
+        Ok(value) => value,
+        Err(err) => {
+            eprintln!("{err}");
+            return 1;
+        }
+    };
+    if let Some(messages) = value["result"]["messages"].as_array() {
+        for item in messages {
+            let role = item["role"].as_str().unwrap_or("?");
+            let text = item["content"]["text"].as_str().unwrap_or("");
+            println!("{role}: {text}");
+        }
+    } else {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&value["result"]).unwrap_or_default()
+        );
+    }
+    0
 }
 
 fn mcp_resources(name: &str) -> i32 {
