@@ -14,6 +14,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 use fh_providers::{ChatClient, Delta, ProviderError};
@@ -42,6 +43,28 @@ pub enum AgentError {
     Transcript(String),
 }
 
+/// Приёмник расхода токенов за запрос.
+#[derive(Clone)]
+pub struct UsageSink(Arc<dyn Fn(u64, u64) + Send + Sync>);
+
+impl UsageSink {
+    /// Новый приёмник.
+    pub fn new(report: impl Fn(u64, u64) + Send + Sync + 'static) -> Self {
+        Self(Arc::new(report))
+    }
+
+    /// Сообщить расход: вход и выход.
+    pub fn report(&self, input_tokens: u64, output_tokens: u64) {
+        (self.0)(input_tokens, output_tokens);
+    }
+}
+
+impl std::fmt::Debug for UsageSink {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("UsageSink")
+    }
+}
+
 /// Настройки прогона.
 #[derive(Debug, Clone)]
 pub struct AgentConfig {
@@ -57,6 +80,8 @@ pub struct AgentConfig {
     pub workdir: PathBuf,
     /// Каталог сессии; None — без снапшотов.
     pub session_dir: Option<PathBuf>,
+    /// Приёмник расхода токенов (для метра интерфейса).
+    pub usage_sink: Option<UsageSink>,
 }
 
 impl Default for AgentConfig {
@@ -68,6 +93,7 @@ impl Default for AgentConfig {
             initial_messages: Vec::new(),
             workdir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             session_dir: None,
+            usage_sink: None,
         }
     }
 }
@@ -282,6 +308,14 @@ pub async fn run_task_with(
                     }
                 }
                 Ok(Delta::Finish(_)) => {}
+                Ok(Delta::Usage {
+                    input_tokens,
+                    output_tokens,
+                }) => {
+                    if let Some(sink) = &cfg.usage_sink {
+                        sink.report(input_tokens, output_tokens);
+                    }
+                }
                 Err(err) => {
                     emit(
                         on_event,
@@ -487,5 +521,24 @@ pub fn parse_shell_mode(deny: bool, dry_run: bool) -> ShellMode {
         ShellMode::DryRun
     } else {
         ShellMode::Allow
+    }
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn sink_reports_input_and_output() {
+        let total = Arc::new(AtomicU64::new(0));
+        let sink = UsageSink::new({
+            let total = Arc::clone(&total);
+            move |input, output| {
+                total.fetch_add(input + output, Ordering::SeqCst);
+            }
+        });
+        sink.report(3, 4);
+        assert_eq!(total.load(Ordering::SeqCst), 7);
     }
 }

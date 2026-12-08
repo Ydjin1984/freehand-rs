@@ -380,8 +380,8 @@ pub const CATALOG: &[Entry] = &[
     },
     Entry {
         key: "tui.help",
-        ru: "Enter — отправить\nEsc — отмена или очистка ввода\nCtrl-C — отмена, без хода — выход\nCtrl-D — выход\nCtrl-G — написать сообщение в редакторе\nCtrl-O — полный вывод вызова\nCtrl-L — перерисовать экран\nPgUp / PgDn — прокрутка ленты\n↑ / ↓ — история ввода\nAlt+Enter / Ctrl-J — перенос строки\n? — эта справка, /quit — выход, /help — справка",
-        en: "Enter — send\nEsc — stop or clear the input\nCtrl-C — stop; when idle, quit\nCtrl-D — quit\nCtrl-G — write the message in an editor\nCtrl-O — full tool output\nCtrl-L — redraw\nPgUp / PgDn — scroll the feed\n↑ / ↓ — input history\nAlt+Enter / Ctrl-J — new line\n? — this help, /quit — quit, /help — help",
+        ru: "Enter — отправить\nEsc — отмена или очистка ввода\nCtrl-C — отмена, без хода — выход\nCtrl-D — выход\nCtrl-G — написать сообщение в редакторе\nCtrl-O — полный вывод вызова\nCtrl-L — перерисовать экран\nPgUp / PgDn — прокрутка ленты\n↑ / ↓ — история ввода\nAlt+Enter / Ctrl-J — перенос строки\n? — эта справка, /quit — выход, /help — справка, /model <имя> — сменить модель",
+        en: "Enter — send\nEsc — stop or clear the input\nCtrl-C — stop; when idle, quit\nCtrl-D — quit\nCtrl-G — write the message in an editor\nCtrl-O — full tool output\nCtrl-L — redraw\nPgUp / PgDn — scroll the feed\n↑ / ↓ — input history\nAlt+Enter / Ctrl-J — new line\n? — this help, /quit — quit, /help — help, /model <name> — switch model",
     },
     Entry {
         key: "tui.editor.failed",
@@ -392,6 +392,16 @@ pub const CATALOG: &[Entry] = &[
         key: "tui.command.unknown",
         ru: "Неизвестная команда",
         en: "Unknown command",
+    },
+    Entry {
+        key: "tui.model.usage",
+        ru: "Использование: /model <имя>",
+        en: "Usage: /model <name>",
+    },
+    Entry {
+        key: "tui.model.set",
+        ru: "Модель",
+        en: "Model",
     },
     Entry {
         key: "tui.search",

@@ -305,6 +305,10 @@ pub struct App {
     pub context_used: Option<u64>,
     /// Окно модели.
     pub context_window: Option<u64>,
+    /// Токены входа текущего хода.
+    pub turn_input: u64,
+    /// Токены выхода текущего хода.
+    pub turn_output: u64,
     /// История отправленного.
     pub history: Vec<String>,
     /// Позиция в истории.
@@ -345,6 +349,8 @@ impl App {
             cancelling: false,
             context_used: None,
             context_window: None,
+            turn_input: 0,
+            turn_output: 0,
             history: Vec::new(),
             history_at: None,
             last_turns: 0,
@@ -370,6 +376,8 @@ impl App {
 
     /// Начать ветку.
     pub fn begin(&mut self, prompt: &str) {
+        self.turn_input = 0;
+        self.turn_output = 0;
         for branch in &mut self.branches {
             branch.done = true;
             branch.revision = branch.revision.wrapping_add(1);
@@ -570,6 +578,13 @@ impl App {
                 return;
             }
         }
+    }
+
+    /// Учесть расход токенов запроса: контекст и сумма хода.
+    pub fn add_usage(&mut self, input: u64, output: u64) {
+        self.context_used = Some(input.saturating_add(output));
+        self.turn_input = self.turn_input.saturating_add(input);
+        self.turn_output = self.turn_output.saturating_add(output);
     }
 
     /// Процент контекста, если известны токены и окно.
@@ -1139,5 +1154,19 @@ mod tests {
         assert!(app.find_match_text().expect("совпадение").contains("shell"));
         app.find_close();
         assert!(app.find.is_none());
+    }
+
+    #[test]
+    fn usage_updates_context_and_turn() {
+        let mut app = App::new(Lang::Ru, "m", "c");
+        app.context_window = Some(200);
+        app.add_usage(100, 50);
+        assert_eq!(app.context_used, Some(150));
+        assert_eq!(app.context_percent(), Some(75));
+        assert_eq!(app.turn_input, 100);
+        assert_eq!(app.turn_output, 50);
+        app.begin("next");
+        assert_eq!(app.turn_input, 0);
+        assert_eq!(app.turn_output, 0);
     }
 }

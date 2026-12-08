@@ -8,7 +8,7 @@ use crossterm::event::{
     KeyEvent, KeyEventKind, KeyModifiers,
 };
 use crossterm::execute;
-use fh_core::{AgentConfig, Event, SeqEvent, ShellExecutor};
+use fh_core::{AgentConfig, Event, SeqEvent, ShellExecutor, UsageSink};
 use fh_i18n::{tr, Lang};
 use fh_providers::ChatClient;
 use fh_shell::ShellConfig;
@@ -34,6 +34,8 @@ pub struct TuiOptions {
     pub cwd: PathBuf,
     /// Максимум ходов.
     pub max_turns: u32,
+    /// Окно контекста модели в токенах (для шкалы).
+    pub context_window: Option<u64>,
     /// Цвет.
     pub color: bool,
     /// ASCII-символы.
@@ -48,6 +50,10 @@ enum UiEvent {
         call_id: String,
         stdout: String,
         stderr: String,
+    },
+    Usage {
+        input_tokens: u64,
+        output_tokens: u64,
     },
     Done(Result<String, String>),
 }
@@ -71,6 +77,7 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
         options.model.clone(),
         cwd.display().to_string(),
     );
+    app.context_window = options.context_window.filter(|window| *window > 0);
     let (tx, mut rx) = mpsc::unbounded_channel::<UiEvent>();
     let mut events = EventStream::new();
     let mut tick = tokio::time::interval(Duration::from_millis(50));
@@ -149,6 +156,11 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
                             if ok && turns > 0 {
                                 let _ = options.session.record_turn(turns);
                             }
+                            if ok && (app.turn_input > 0 || app.turn_output > 0) {
+                                let _ = options
+                                    .session
+                                    .record_usage(app.turn_input, app.turn_output);
+                            }
                             app.finish(result);
                             if ok {
                                 if let Some(prompt) = app.pop_queued() {
@@ -182,6 +194,10 @@ fn apply(app: &mut App, event: UiEvent, session: &Session) {
             stdout,
             stderr,
         } => app.on_output(&call_id, &stdout, &stderr),
+        UiEvent::Usage {
+            input_tokens,
+            output_tokens,
+        } => app.add_usage(input_tokens, output_tokens),
         UiEvent::Done(result) => {
             let turns = app.last_turns;
             if result.is_ok() && turns > 0 {
@@ -418,6 +434,11 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
             app.find_open();
             Action::None
         }
+        KeyCode::Char('p') if alt => {
+            app.input.set("/model ");
+            app.note = Some(tr(app.lang, "tui.model.usage").to_string());
+            Action::None
+        }
         KeyCode::Char('?') if !ctrl && !alt && app.input.is_empty() && !app.running => {
             app.show_help = true;
             Action::None
@@ -437,7 +458,18 @@ fn slash_command(app: &mut App) -> Action {
         return Action::Submit;
     };
     app.input.clear();
-    match command.trim() {
+    let command = command.trim();
+    if command == "model" || command.starts_with("model ") {
+        let name = command.strip_prefix("model").unwrap_or("").trim();
+        if name.is_empty() {
+            app.note = Some(tr(app.lang, "tui.model.usage").to_string());
+        } else {
+            app.model = name.to_string();
+            app.note = Some(format!("{}: {name}", tr(app.lang, "tui.model.set")));
+        }
+        return Action::None;
+    }
+    match command {
         "quit" | "exit" => Action::Quit,
         "help" => {
             app.show_help = true;
@@ -530,17 +562,24 @@ fn start_turn(
     } else {
         PathBuf::from(&options.session.info().cwd)
     };
+    let usage_tx = tx.clone();
     let cfg = AgentConfig {
         max_turns: options.max_turns,
         transcript_path: options.session.transcript_path(),
         initial_messages: messages,
         workdir: workdir.clone(),
         session_dir: Some(options.session.dir().to_path_buf()),
+        usage_sink: Some(UsageSink::new(move |input_tokens, output_tokens| {
+            let _ = usage_tx.send(UiEvent::Usage {
+                input_tokens,
+                output_tokens,
+            });
+        })),
         ..AgentConfig::default()
     };
     let client = ChatClient::new(
         options.api_base.clone(),
-        options.model.clone(),
+        app.model.clone(),
         options.api_key.clone(),
     );
     let shell_cfg = ShellConfig {
@@ -788,5 +827,31 @@ mod tests {
         assert!(is_script("C:\\temp\\edit.cmd"));
         assert!(is_script("edit.BAT"));
         assert!(!is_script("notepad.exe"));
+    }
+
+    #[test]
+    fn slash_model_switches_the_model() {
+        let mut app = App::new(Lang::Ru, "m", "c");
+        app.input.set("/model test-model-2");
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Enter, KeyModifiers::NONE)),
+            Action::None
+        );
+        assert_eq!(app.model, "test-model-2");
+        assert!(app
+            .note
+            .as_deref()
+            .unwrap_or_default()
+            .contains("test-model-2"));
+    }
+
+    #[test]
+    fn alt_p_prefills_the_model_command() {
+        let mut app = App::new(Lang::Ru, "m", "c");
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Char('p'), KeyModifiers::ALT)),
+            Action::None
+        );
+        assert_eq!(app.input.text(), "/model ");
     }
 }

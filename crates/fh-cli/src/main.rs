@@ -65,6 +65,10 @@ struct Cli {
     #[arg(long = "max-turns", default_value_t = 100)]
     max_turns: u32,
 
+    /// Окно контекста модели в токенах (для шкалы TUI)
+    #[arg(long = "context-window")]
+    context_window: Option<u64>,
+
     /// Запретить исполнение команд
     #[arg(long = "no-shell")]
     no_shell: bool,
@@ -241,6 +245,7 @@ fn print_help(lang: Lang) {
             println!("      --model <имя>       модель провайдера");
             println!("      --api-key-env <имя> переменная с ключом (по умолчанию OPENAI_API_KEY)");
             println!("      --max-turns <N>     предел ходов (по умолчанию 100)");
+            println!("      --context-window <N> окно контекста для шкалы TUI");
             println!("      --no-shell          запретить исполнение команд");
             println!("      --dry-run           не исполнять, показать команды");
             println!("      --cwd <путь>        рабочий каталог");
@@ -278,6 +283,7 @@ fn print_help(lang: Lang) {
             println!("      --model <name>     provider model");
             println!("      --api-key-env <n>  env var with the key (default OPENAI_API_KEY)");
             println!("      --max-turns <N>    turn limit (default 100)");
+            println!("      --context-window <N> context window for the TUI scale");
             println!("      --no-shell         forbid command execution");
             println!("      --dry-run          do not execute, show commands");
             println!("      --cwd <path>       working directory");
@@ -471,6 +477,7 @@ fn run_tui(cli: &Cli, lang: Lang) -> i32 {
         api_key,
         cwd,
         max_turns: cli.max_turns,
+        context_window: cli.context_window,
         color,
         ascii: cli.ascii,
         session,

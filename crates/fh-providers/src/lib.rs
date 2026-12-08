@@ -43,6 +43,13 @@ pub enum Delta {
     },
     /// Причина завершения ответа.
     Finish(String),
+    /// Расход токенов запроса.
+    Usage {
+        /// Токены входа (контекст).
+        input_tokens: u64,
+        /// Токены выхода.
+        output_tokens: u64,
+    },
 }
 
 /// Клиент OpenAI Chat Completions.
@@ -85,6 +92,7 @@ impl ChatClient {
             "model": self.model,
             "messages": messages,
             "stream": true,
+            "stream_options": { "include_usage": true },
         });
         if !tools.is_empty() {
             body["tools"] = Value::Array(tools.to_vec());
@@ -153,6 +161,14 @@ async fn emit_delta(
 ) -> Result<(), ProviderError> {
     let value: Value =
         serde_json::from_str(data).map_err(|e| ProviderError::Protocol(format!("не JSON: {e}")))?;
+    if let Some((input_tokens, output_tokens)) = usage_from(&value) {
+        let _ = tx
+            .send(Ok(Delta::Usage {
+                input_tokens,
+                output_tokens,
+            }))
+            .await;
+    }
     let Some(choice) = value.get("choices").and_then(|c| c.get(0)) else {
         return Ok(());
     };
@@ -191,6 +207,19 @@ async fn emit_delta(
         let _ = tx.send(Ok(Delta::Finish(reason.to_string()))).await;
     }
     Ok(())
+}
+
+fn usage_from(value: &Value) -> Option<(u64, u64)> {
+    let usage = value.get("usage")?;
+    let input = usage
+        .get("prompt_tokens")
+        .or_else(|| usage.get("input_tokens"))?
+        .as_u64()?;
+    let output = usage
+        .get("completion_tokens")
+        .or_else(|| usage.get("output_tokens"))?
+        .as_u64()?;
+    Some((input, output))
 }
 
 /// Разбор SSE-потока по границам чанков: сервер может разрезать строку где угодно.
@@ -235,6 +264,20 @@ mod tests {
         let mut d = SseDecoder::default();
         let got = d.push(": keep-alive\n\nevent: x\n\ndata: {}\n");
         assert_eq!(got, vec!["{}".to_string()]);
+    }
+
+    #[test]
+    fn usage_is_parsed() {
+        let openai: Value = serde_json::from_str(
+            r#"{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#,
+        )
+        .expect("json");
+        assert_eq!(usage_from(&openai), Some((10, 5)));
+        let other: Value =
+            serde_json::from_str(r#"{"usage":{"input_tokens":7,"output_tokens":2}}"#)
+                .expect("json");
+        assert_eq!(usage_from(&other), Some((7, 2)));
+        assert_eq!(usage_from(&serde_json::json!({"choices": []})), None);
     }
 
     #[test]
