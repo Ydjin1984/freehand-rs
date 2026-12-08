@@ -142,6 +142,15 @@ fn tagged(tag: &str, path: &Path, text: &str) -> String {
     )
 }
 
+/// Skills, которые видит модель: (имя, описание, путь).
+pub fn skill_list(
+    cwd: &Path,
+    home: &Path,
+    include_project: bool,
+) -> Vec<(String, String, PathBuf)> {
+    skills(cwd, home, include_project)
+}
+
 fn skills(cwd: &Path, home: &Path, include_project: bool) -> Vec<(String, String, PathBuf)> {
     let mut roots = vec![home.join("skills")];
     if include_project {

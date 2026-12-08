@@ -116,6 +116,16 @@ enum Cmd {
     Plan,
     /// Модели из models.json/default-model.json
     Models,
+    /// Состояние: модель, провайдер, каталог, доверие, MCP
+    Status,
+    /// Skills, которые видит модель в этой папке
+    Skills,
+    /// Расход токенов по сессиям
+    Stats {
+        /// Машинный вывод
+        #[arg(long)]
+        json: bool,
+    },
     /// MCP-серверы из mcp.json
     Mcp {
         /// Действие
@@ -236,6 +246,9 @@ fn main() {
         (Some(Cmd::Models), _) => {
             std::process::exit(models_cmd(lang));
         }
+        (Some(Cmd::Status), _) => status_command(lang, &cli),
+        (Some(Cmd::Skills), _) => skills_command(lang, &cli),
+        (Some(Cmd::Stats { json }), _) => stats_command(*json),
         (Some(Cmd::Mcp { action }), _) => {
             let code = match action {
                 McpCmd::List => mcp_list(lang),
@@ -285,7 +298,12 @@ fn print_help(lang: Lang) {
             println!("  doctor   Проверить окружение: оболочки, каталог данных, кодировку");
             println!("  plan     Показать волны порта и их статус");
             println!("  models   Модели из models.json/default-model.json");
-            println!("  mcp list  MCP-серверы из mcp.json");
+            println!(
+                "  status   Состояние: модель, провайдер, каталог, доверие, MCP
+  skills   Skills, которые видит модель
+  stats [--json]  Расход токенов по сессиям
+  mcp list  MCP-серверы из mcp.json"
+            );
             println!("  mcp tools <сервер> [инструмент]  инструменты и схема");
             println!("  mcp call <сервер> <инструмент> '<json>'  вызвать инструмент");
             println!("  sessions list            Список сессий");
@@ -328,7 +346,12 @@ fn print_help(lang: Lang) {
             println!("  doctor   Check the environment: shells, data directory, encoding");
             println!("  plan     Show the port waves and their status");
             println!("  models   Models from models.json/default-model.json");
-            println!("  mcp list  MCP servers from mcp.json");
+            println!(
+                "  status   Model, provider, folder, trust, MCP
+  skills   Skills the model sees here
+  stats [--json]  Token use per session
+  mcp list  MCP servers from mcp.json"
+            );
             println!("  mcp tools <server> [tool]  tools and schema");
             println!("  mcp call <server> <tool> '<json>'  call a tool");
             println!("  sessions list            List sessions");
@@ -763,11 +786,12 @@ fn run_tui(cli: &Cli, lang: Lang) -> i32 {
         eprintln!("Не заданы модель и API: проверьте models.json/default-model.json или --model/--api-base.");
         return 2;
     };
-    if cli.provider != "openai-chat"
-        || !matches!(resolved.api.as_str(), "openai-completions" | "openai-chat")
-    {
+    if !matches!(
+        resolved.api.as_str(),
+        "openai-completions" | "openai-chat" | "anthropic-messages"
+    ) {
         eprintln!(
-            "Провайдер {} ({}) пока не поддержан: нужен openai-completions.",
+            "Провайдер {} ({}) пока не поддержан: нужны openai-completions или anthropic-messages.",
             resolved.provider, resolved.api
         );
         return 2;
@@ -775,6 +799,7 @@ fn run_tui(cli: &Cli, lang: Lang) -> i32 {
     let api_base = resolved.base_url;
     let model = resolved.model;
     let api_key = resolved.api_key;
+    let api = resolved.api;
 
     let store = Store::new();
     let session = match &cli.session {
@@ -793,6 +818,7 @@ fn run_tui(cli: &Cli, lang: Lang) -> i32 {
         lang,
         model,
         api_base,
+        api,
         api_key,
         cwd,
         max_turns: cli.max_turns,
@@ -849,11 +875,12 @@ async fn run_task_async(cli: &Cli, lang: Lang, task: &str) -> i32 {
         eprintln!("Не заданы модель и API: проверьте models.json/default-model.json или --model/--api-base.");
         return 2;
     };
-    if cli.provider != "openai-chat"
-        || !matches!(resolved.api.as_str(), "openai-completions" | "openai-chat")
-    {
+    if !matches!(
+        resolved.api.as_str(),
+        "openai-completions" | "openai-chat" | "anthropic-messages"
+    ) {
         eprintln!(
-            "Провайдер {} ({}) пока не поддержан: нужен openai-completions.",
+            "Провайдер {} ({}) пока не поддержан: нужны openai-completions или anthropic-messages.",
             resolved.provider, resolved.api
         );
         return 2;
@@ -861,6 +888,7 @@ async fn run_task_async(cli: &Cli, lang: Lang, task: &str) -> i32 {
     let api_base = resolved.base_url;
     let model = resolved.model;
     let api_key = resolved.api_key;
+    let api = resolved.api;
 
     let store = Store::new();
     let mut opened: Option<fh_store::Session> = None;
@@ -926,7 +954,7 @@ async fn run_task_async(cli: &Cli, lang: Lang, task: &str) -> i32 {
         ..ShellConfig::default()
     };
 
-    let client = ChatClient::new(api_base, model, api_key);
+    let client = ChatClient::with_api(api, api_base, model, api_key);
     let executor = ShellExecutor::new(shell_cfg);
     let config = fh_store::Config::load();
     let mcp_names: Vec<String> = workspace
@@ -1277,6 +1305,120 @@ fn clip(text: &str, limit: usize) -> String {
         out.push('…');
     }
     out
+}
+
+fn status_command(lang: Lang, cli: &Cli) {
+    let cwd = cli
+        .cwd
+        .clone()
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let workspace = Workspace::discover(&cwd);
+    let resolved = workspace.resolve(
+        cli.model.as_deref(),
+        cli.api_base.as_deref(),
+        cli.api_key_env.as_deref(),
+    );
+    let config = fh_store::Config::load();
+    let trust = if config.trust == fh_store::Trust::Always {
+        "always"
+    } else {
+        "ask"
+    };
+    println!("fh {}", env!("CARGO_PKG_VERSION"));
+    println!("cwd: {}", cwd.display());
+    println!("trust: {trust}");
+    println!("mcp: {} servers", workspace.mcp.len());
+    if let Some(resolved) = resolved {
+        println!("provider: {}", resolved.provider);
+        println!("model: {}", resolved.model);
+        println!("api: {}", resolved.api);
+        println!("base: {}", resolved.base_url);
+        println!(
+            "key: {}",
+            if resolved.api_key.is_some() {
+                "configured"
+            } else {
+                "missing"
+            }
+        );
+        println!("context: {:?}", resolved.context_window);
+    } else {
+        println!("model: not configured");
+    }
+    let _ = lang;
+}
+
+fn skills_command(lang: Lang, cli: &Cli) {
+    let cwd = cli
+        .cwd
+        .clone()
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let config = fh_store::Config::load();
+    let list = fh_core::skill_list(
+        &cwd,
+        &fh_store::home(),
+        config.trust == fh_store::Trust::Always,
+    );
+    if list.is_empty() {
+        println!("{}", tr(lang, "cli.skills.none"));
+        return;
+    }
+    for (name, description, path) in list {
+        println!("{name}\t{description}\t{}", path.display());
+    }
+}
+
+fn stats_command(json: bool) {
+    let store = Store::new();
+    let rows = match store.list() {
+        Ok(rows) => rows,
+        Err(err) => {
+            eprintln!("Не удалось прочитать сессии: {err}");
+            return;
+        }
+    };
+    let mut input = 0u64;
+    let mut output = 0u64;
+    let mut entries = Vec::new();
+    for row in &rows {
+        let path = row.path.join(".state").join("meta.json");
+        let meta: Value = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_else(|| json!({}));
+        let i = meta
+            .get("input_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let o = meta
+            .get("output_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        input = input.saturating_add(i);
+        output = output.saturating_add(o);
+        entries.push(json!({
+            "id": row.id,
+            "title": row.title,
+            "input_tokens": i,
+            "output_tokens": o,
+        }));
+    }
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "sessions": entries,
+                "input_tokens": input,
+                "output_tokens": output,
+            }))
+            .unwrap_or_default()
+        );
+        return;
+    }
+    println!("sessions: {}", rows.len());
+    println!("input: {input}");
+    println!("output: {output}");
+    println!("total: {}", input.saturating_add(output));
 }
 
 #[cfg(test)]

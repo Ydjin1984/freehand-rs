@@ -20,7 +20,7 @@
 4. Провайдер и модель из `models.json`.
 5. Встроенный `gpt-4o-mini`.
 
-`--provider` сейчас поддерживает только `openai-chat`; `api` из файла `openai-completions` или `openai-chat`. `anthropic-messages` в каталоге виден, но пока не исполняется — команда скажет об этом.
+Поддержаны `api`: `openai-completions`/`openai-chat` (Chat Completions) и `anthropic-messages` (Anthropic Messages, включая DeepSeek и Munito из примеров). Responses, Copilot, Bedrock/Azure/Vertex пока нет.
 
 ## Пример models.json
 

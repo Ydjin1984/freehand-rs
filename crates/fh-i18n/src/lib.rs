@@ -469,6 +469,11 @@ pub const CATALOG: &[Entry] = &[
         en: "Not implemented yet",
     },
     Entry {
+        key: "cli.skills.none",
+        ru: "Skills не найдены.",
+        en: "No skills found.",
+    },
+    Entry {
         key: "tui.ctrl_c",
         ru: "Ещё раз Ctrl-C — выход",
         en: "Press Ctrl-C again to quit",
@@ -482,6 +487,11 @@ pub const CATALOG: &[Entry] = &[
         key: "tui.usage",
         ru: "Расход",
         en: "Usage",
+    },
+    Entry {
+        key: "tui.skills.none",
+        ru: "Skills не найдены",
+        en: "No skills found",
     },
     Entry {
         key: "tui.mcp.none",

@@ -52,27 +52,53 @@ pub enum Delta {
     },
 }
 
-/// Клиент OpenAI Chat Completions.
+/// Тип API провайдера.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Api {
+    /// OpenAI Chat Completions.
+    OpenAi,
+    /// Anthropic Messages.
+    Anthropic,
+}
+
+/// Клиент модели: OpenAI Chat Completions или Anthropic Messages.
 #[derive(Clone)]
 pub struct ChatClient {
     http: reqwest::Client,
     base: String,
     model: String,
     api_key: Option<String>,
+    api: Api,
 }
 
 impl ChatClient {
-    /// Новый клиент. `base` — корень API с `/v1`, например `http://127.0.0.1:8083/v1`.
+    /// Новый клиент OpenAI. `base` — корень API с `/v1`.
     pub fn new(base: impl Into<String>, model: impl Into<String>, api_key: Option<String>) -> Self {
+        Self::with_api("openai-completions", base, model, api_key)
+    }
+
+    /// Клиент с явным типом API из `models.json` (`openai-completions` или `anthropic-messages`).
+    pub fn with_api(
+        api: impl AsRef<str>,
+        base: impl Into<String>,
+        model: impl Into<String>,
+        api_key: Option<String>,
+    ) -> Self {
         let http = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(20))
             .build()
             .unwrap_or_default();
+        let api = if api.as_ref().contains("anthropic") {
+            Api::Anthropic
+        } else {
+            Api::OpenAi
+        };
         Self {
             http,
             base: base.into().trim_end_matches('/').to_string(),
             model: model.into(),
             api_key,
+            api,
         }
     }
 
@@ -87,6 +113,9 @@ impl ChatClient {
         messages: &[Value],
         tools: &[Value],
     ) -> Result<tokio::sync::mpsc::Receiver<Result<Delta, ProviderError>>, ProviderError> {
+        if self.api == Api::Anthropic {
+            return self.anthropic_stream(messages, tools).await;
+        }
         let url = format!("{}/chat/completions", self.base);
         let mut body = json!({
             "model": self.model,
@@ -169,6 +198,289 @@ impl ChatClient {
 
         Ok(rx)
     }
+    async fn anthropic_stream(
+        &self,
+        messages: &[Value],
+        tools: &[Value],
+    ) -> Result<tokio::sync::mpsc::Receiver<Result<Delta, ProviderError>>, ProviderError> {
+        let body = anthropic_request(messages, tools, &self.model);
+        let url = anthropic_url(&self.base);
+        let mut attempt = 0u32;
+        let resp = loop {
+            let mut req = self.http.post(&url).json(&body);
+            if let Some(key) = &self.api_key {
+                req = req
+                    .header("x-api-key", key)
+                    .header("anthropic-version", "2023-06-01");
+            }
+            match req.send().await {
+                Ok(response) if response.status().is_success() => break response,
+                Ok(response) => {
+                    let status = response.status();
+                    if attempt < MAX_RETRIES && is_retryable(status.as_u16()) {
+                        let delay = retry_delay(attempt, response.headers().get("retry-after"));
+                        attempt += 1;
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    let body = response.text().await.unwrap_or_default();
+                    let body = body.chars().take(500).collect::<String>();
+                    return Err(ProviderError::Http {
+                        status: status.as_u16(),
+                        body,
+                    });
+                }
+                Err(err) if attempt < MAX_RETRIES => {
+                    let delay = retry_delay(attempt, None);
+                    attempt += 1;
+                    tokio::time::sleep(delay).await;
+                    if attempt > MAX_RETRIES {
+                        return Err(ProviderError::Network(err.to_string()));
+                    }
+                }
+                Err(err) => return Err(ProviderError::Network(err.to_string())),
+            }
+        };
+
+        let value: Value = resp
+            .json()
+            .await
+            .map_err(|err| ProviderError::Protocol(format!("не JSON: {err}")))?;
+        if let Some(error) = value.get("error") {
+            return Err(ProviderError::Protocol(format!("anthropic: {error}")));
+        }
+
+        let (tx, rx) = tokio::sync::mpsc::channel(64);
+        tokio::spawn(async move {
+            if let Some(usage) = value.get("usage") {
+                let input = usage
+                    .get("input_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let output = usage
+                    .get("output_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let _ = tx
+                    .send(Ok(Delta::Usage {
+                        input_tokens: input,
+                        output_tokens: output,
+                    }))
+                    .await;
+            }
+            if let Some(blocks) = value.get("content").and_then(Value::as_array) {
+                for (index, block) in blocks.iter().enumerate() {
+                    match block.get("type").and_then(Value::as_str) {
+                        Some("text") => {
+                            if let Some(text) = block.get("text").and_then(Value::as_str) {
+                                if !text.is_empty() {
+                                    let _ = tx.send(Ok(Delta::Text(text.to_string()))).await;
+                                }
+                            }
+                        }
+                        Some("tool_use") => {
+                            let id = block.get("id").and_then(Value::as_str).map(str::to_string);
+                            let name = block
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .map(str::to_string);
+                            let args = block
+                                .get("input")
+                                .map(|input| serde_json::to_string(input).unwrap_or_default());
+                            let _ = tx
+                                .send(Ok(Delta::ToolCall {
+                                    index,
+                                    id,
+                                    name,
+                                    args,
+                                }))
+                                .await;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let reason = value
+                .get("stop_reason")
+                .and_then(Value::as_str)
+                .unwrap_or("stop")
+                .to_string();
+            let _ = tx.send(Ok(Delta::Finish(reason))).await;
+        });
+        Ok(rx)
+    }
+}
+
+fn anthropic_url(base: &str) -> String {
+    if base.ends_with("/v1") || base.ends_with("/messages") {
+        format!("{base}/messages")
+    } else {
+        format!("{base}/v1/messages")
+    }
+}
+
+fn anthropic_request(messages: &[Value], tools: &[Value], model: &str) -> Value {
+    let mut system = Vec::new();
+    let mut converted: Vec<Value> = Vec::new();
+    for message in messages {
+        let role = message
+            .get("role")
+            .and_then(Value::as_str)
+            .unwrap_or("user");
+        let content = message.get("content");
+        match role {
+            "system" => {
+                if let Some(text) = content.and_then(Value::as_str) {
+                    if !text.is_empty() {
+                        system.push(text.to_string());
+                    }
+                }
+            }
+            "assistant" => {
+                let mut blocks = Vec::new();
+                anthropic_parts(content, &mut blocks);
+                if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
+                    for (index, call) in calls.iter().enumerate() {
+                        let function = call.get("function").unwrap_or(&Value::Null);
+                        let id = call
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                            .unwrap_or_else(|| format!("call_{index}"));
+                        let name = function
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("tool");
+                        let input = function
+                            .get("arguments")
+                            .and_then(Value::as_str)
+                            .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                            .unwrap_or_else(|| json!({}));
+                        blocks.push(json!({
+                            "type": "tool_use",
+                            "id": id,
+                            "name": name,
+                            "input": input,
+                        }));
+                    }
+                }
+                if !blocks.is_empty() {
+                    push_anthropic_message(&mut converted, "assistant", blocks);
+                }
+            }
+            "tool" => {
+                let id = message
+                    .get("tool_call_id")
+                    .or_else(|| message.get("tool_use_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let text = content
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or_default();
+                push_anthropic_message(
+                    &mut converted,
+                    "user",
+                    vec![json!({
+                        "type": "tool_result",
+                        "tool_use_id": id,
+                        "content": text,
+                    })],
+                );
+            }
+            _ => {
+                let mut blocks = Vec::new();
+                anthropic_parts(content, &mut blocks);
+                if !blocks.is_empty() {
+                    push_anthropic_message(&mut converted, "user", blocks);
+                }
+            }
+        }
+    }
+
+    let mut body = json!({
+        "model": model,
+        "max_tokens": 8192,
+        "messages": converted,
+    });
+    if !system.is_empty() {
+        body["system"] = json!(system.join("\n\n"));
+    }
+    let tools: Vec<Value> = tools
+        .iter()
+        .filter_map(|tool| tool.get("function"))
+        .map(|function| {
+            json!({
+                "name": function.get("name").cloned().unwrap_or(Value::Null),
+                "description": function.get("description").cloned().unwrap_or(Value::Null),
+                "input_schema": function.get("parameters").cloned().unwrap_or_else(|| json!({"type": "object"})),
+            })
+        })
+        .collect();
+    if !tools.is_empty() {
+        body["tools"] = Value::Array(tools);
+    }
+    body
+}
+
+fn push_anthropic_message(messages: &mut Vec<Value>, role: &str, blocks: Vec<Value>) {
+    if let Some(last) = messages.last_mut() {
+        if last.get("role").and_then(Value::as_str) == Some(role) {
+            if let Some(content) = last.get_mut("content").and_then(Value::as_array_mut) {
+                content.extend(blocks);
+                return;
+            }
+        }
+    }
+    messages.push(json!({ "role": role, "content": Value::Array(blocks) }));
+}
+
+fn anthropic_parts(content: Option<&Value>, blocks: &mut Vec<Value>) {
+    match content {
+        Some(Value::String(text)) => {
+            if !text.is_empty() {
+                blocks.push(json!({ "type": "text", "text": text }));
+            }
+        }
+        Some(Value::Array(parts)) => {
+            for part in parts {
+                match part.get("type").and_then(Value::as_str) {
+                    Some("text") | Some("input_text") => {
+                        if let Some(text) = part.get("text").and_then(Value::as_str) {
+                            if !text.is_empty() {
+                                blocks.push(json!({ "type": "text", "text": text }));
+                            }
+                        }
+                    }
+                    Some("image_url") => {
+                        let url = part
+                            .get("image_url")
+                            .and_then(|image| image.get("url"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        if let Some((mime, data)) = data_url(url) {
+                            blocks.push(json!({
+                                "type": "image",
+                                "source": {
+                                    "type": "base64",
+                                    "media_type": mime,
+                                    "data": data,
+                                },
+                            }));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn data_url(url: &str) -> Option<(&str, &str)> {
+    let rest = url.strip_prefix("data:")?;
+    let (mime, data) = rest.split_once(";base64,")?;
+    Some((mime, data))
 }
 
 async fn emit_delta(
@@ -386,5 +698,41 @@ mod tests {
         }
         assert_eq!(text, "ok");
         server.await.expect("server");
+    }
+
+    #[test]
+    fn anthropic_request_converts_messages_and_tools() {
+        let messages = vec![
+            json!({"role": "system", "content": "rules"}),
+            json!({"role": "user", "content": "hi"}),
+            json!({
+                "role": "assistant",
+                "content": "calling",
+                "tool_calls": [{
+                    "id": "t1",
+                    "type": "function",
+                    "function": {"name": "shell", "arguments": "{\"command\":\"dir\"}"}
+                }]
+            }),
+            json!({"role": "tool", "tool_call_id": "t1", "content": "ok"}),
+        ];
+        let tools = vec![json!({
+            "type": "function",
+            "function": {
+                "name": "shell",
+                "description": "run",
+                "parameters": {"type": "object", "properties": {"command": {"type": "string"}}}
+            }
+        })];
+        let body = anthropic_request(&messages, &tools, "m");
+        assert_eq!(body["system"], "rules");
+        assert_eq!(body["messages"][1]["content"][1]["type"], "tool_use");
+        assert_eq!(body["messages"][2]["content"][0]["type"], "tool_result");
+        assert_eq!(body["tools"][0]["input_schema"]["type"], "object");
+        assert_eq!(
+            anthropic_url("https://x/anthropic"),
+            "https://x/anthropic/v1/messages"
+        );
+        assert_eq!(anthropic_url("https://x/v1"), "https://x/v1/messages");
     }
 }

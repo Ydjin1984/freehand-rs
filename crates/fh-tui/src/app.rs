@@ -30,6 +30,8 @@ pub struct TuiOptions {
     pub model: String,
     /// Корень API.
     pub api_base: String,
+    /// Тип API из models.json.
+    pub api: String,
     /// Ключ.
     pub api_key: Option<String>,
     /// Рабочий каталог.
@@ -90,6 +92,14 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
         .into_iter()
         .map(|server| server.name)
         .collect();
+    app.skills = fh_core::skill_list(
+        &cwd,
+        &fh_store::home(),
+        app.trust == fh_store::Trust::Always,
+    )
+    .into_iter()
+    .map(|(name, _, _)| name)
+    .collect();
     let (tx, mut rx) = mpsc::unbounded_channel::<UiEvent>();
     let mut events = EventStream::new();
     let mut tick = tokio::time::interval(Duration::from_millis(50));
@@ -354,7 +364,7 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
                 };
                 app.menu = None;
                 let no_args = [
-                    "help", "quit", "exit", "status", "usage", "mcp", "copy", "diff",
+                    "help", "quit", "exit", "status", "usage", "mcp", "skills", "copy", "diff",
                 ];
                 if no_args.contains(&command.as_str()) {
                     app.input.set(&format!("/{command}"));
@@ -828,6 +838,14 @@ fn slash_command(app: &mut App) -> Action {
             });
             Action::None
         }
+        "skills" => {
+            app.note = Some(if app.skills.is_empty() {
+                tr(app.lang, "tui.skills.none").to_string()
+            } else {
+                format!("Skills: {}", app.skills.join(", "))
+            });
+            Action::None
+        }
         "copy" => {
             app.note = Some(match app.last_answer.as_deref() {
                 Some(text) if copy_text(text) => tr(app.lang, "tui.copy.ok").to_string(),
@@ -1050,7 +1068,8 @@ fn start_turn(
         })),
         ..AgentConfig::default()
     };
-    let client = ChatClient::new(
+    let client = ChatClient::with_api(
+        &options.api,
         options.api_base.clone(),
         app.model.clone(),
         options.api_key.clone(),

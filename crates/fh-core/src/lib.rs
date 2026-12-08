@@ -7,7 +7,7 @@ mod context;
 mod events;
 mod message;
 
-pub use context::context_block;
+pub use context::{context_block, skill_list};
 pub use message::{ContentPart, Message, Role, SessionMeta, ToolCall};
 
 /// Версия ядра.

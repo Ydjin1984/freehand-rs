@@ -373,6 +373,8 @@ pub struct App {
     pub feed_y: u16,
     /// Имена MCP-серверов.
     pub mcp: Vec<String>,
+    /// Skills, которые видит модель.
+    pub skills: Vec<String>,
     /// Последний ответ модели.
     pub last_answer: Option<String>,
     /// Начало сеанса (для анимации модели).
@@ -429,6 +431,7 @@ impl App {
             last_visible: Vec::new(),
             feed_y: 0,
             mcp: Vec::new(),
+            skills: Vec::new(),
             last_answer: None,
             started: Instant::now(),
             last_ctrl_c: None,
