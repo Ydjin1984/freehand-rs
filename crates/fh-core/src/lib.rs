@@ -45,6 +45,15 @@ pub enum AgentError {
     Transcript(String),
 }
 
+/// Изображение, приложенное к сообщению.
+#[derive(Debug, Clone)]
+pub struct ImageInput {
+    /// MIME-тип.
+    pub mime: String,
+    /// Данные в base64.
+    pub base64: String,
+}
+
 /// Приёмник расхода токенов за запрос.
 #[derive(Clone)]
 pub struct UsageSink(Arc<dyn Fn(u64, u64) + Send + Sync>);
@@ -88,6 +97,8 @@ pub struct AgentConfig {
     pub context: String,
     /// Добавлять статусную строку после каждого хода.
     pub status_line: bool,
+    /// Изображения к новой задаче.
+    pub images: Vec<ImageInput>,
 }
 
 impl Default for AgentConfig {
@@ -102,6 +113,7 @@ impl Default for AgentConfig {
             usage_sink: None,
             context: String::new(),
             status_line: true,
+            images: Vec::new(),
         }
     }
 }
@@ -240,7 +252,10 @@ pub async fn run_task_with(
     // Возобновление: история сессии плюс новая задача; системный промпт уже в ней.
     let mut messages = if cfg.initial_messages.is_empty() {
         let first = format!("{}{}", cfg.context, task);
-        vec![system_message, json!({ "role": "user", "content": first })]
+        vec![
+            system_message,
+            json!({ "role": "user", "content": user_content(&first, &cfg.images) }),
+        ]
     } else {
         let mut messages = cfg.initial_messages.clone();
         if messages
@@ -251,7 +266,7 @@ pub async fn run_task_with(
         {
             messages.insert(0, system_message);
         }
-        messages.push(json!({ "role": "user", "content": task }));
+        messages.push(json!({ "role": "user", "content": user_content(task, &cfg.images) }));
         messages
     };
     write_transcript(&cfg.transcript_path, &messages)?;
@@ -549,6 +564,22 @@ pub async fn run_task_with(
     Err(AgentError::Stream("max_turns".into()))
 }
 
+fn user_content(text: &str, images: &[ImageInput]) -> Value {
+    if images.is_empty() {
+        return json!(text);
+    }
+    let mut parts = vec![json!({ "type": "text", "text": text })];
+    for image in images {
+        parts.push(json!({
+            "type": "image_url",
+            "image_url": {
+                "url": format!("data:{};base64,{}", image.mime, image.base64)
+            }
+        }));
+    }
+    Value::Array(parts)
+}
+
 fn append_status(
     messages: &mut Vec<Value>,
     cfg: &AgentConfig,
@@ -581,6 +612,33 @@ pub fn parse_shell_mode(deny: bool, dry_run: bool) -> ShellMode {
         ShellMode::DryRun
     } else {
         ShellMode::Allow
+    }
+}
+
+#[cfg(test)]
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+
+    #[test]
+    fn text_only_is_a_string() {
+        assert_eq!(user_content("привет", &[]), json!("привет"));
+    }
+
+    #[test]
+    fn images_become_content_parts() {
+        let images = vec![ImageInput {
+            mime: "image/png".into(),
+            base64: "AAA".into(),
+        }];
+        let value = user_content("смотри", &images);
+        let parts = value.as_array().expect("parts");
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[1]["type"], "image_url");
+        assert!(parts[1]["image_url"]["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,"));
     }
 }
 

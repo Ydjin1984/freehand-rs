@@ -3,12 +3,13 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use base64::Engine;
 use crossterm::event::{
     DisableBracketedPaste, EnableBracketedPaste, Event as TermEvent, EventStream, KeyCode,
     KeyEvent, KeyEventKind, KeyModifiers,
 };
 use crossterm::execute;
-use fh_core::{AgentConfig, Event, SeqEvent, ShellExecutor, UsageSink};
+use fh_core::{AgentConfig, Event, ImageInput, SeqEvent, ShellExecutor, UsageSink};
 use fh_i18n::{tr, Lang};
 use fh_providers::ChatClient;
 use fh_shell::ShellConfig;
@@ -349,6 +350,14 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
         }
         KeyCode::Char('d') if ctrl => Action::Quit,
         KeyCode::Char('l') if ctrl => Action::Redraw,
+        KeyCode::Char('v') if ctrl => {
+            paste_image(app);
+            Action::None
+        }
+        KeyCode::Char('\u{16}') => {
+            paste_image(app);
+            Action::None
+        }
         KeyCode::Char('g') if ctrl => Action::Editor,
         KeyCode::Char('\u{7}') => Action::Editor,
         KeyCode::Char('o') if ctrl => {
@@ -545,6 +554,42 @@ fn slash_command(app: &mut App) -> Action {
     }
 }
 
+fn paste_image(app: &mut App) {
+    let path = std::env::temp_dir().join(format!("fh-clipboard-{}.png", std::process::id()));
+    let script = "Add-Type -AssemblyName System.Windows.Forms; $img=[System.Windows.Forms.Clipboard]::GetImage(); if ($img -eq $null) { exit 1 }; $img.Save($env:FH_IMG,[System.Drawing.Imaging.ImageFormat]::Png)";
+    let ok = std::process::Command::new("powershell")
+        .args(["-STA", "-NoProfile", "-Command", script])
+        .env("FH_IMG", &path)
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false);
+    if !ok {
+        app.note = Some(tr(app.lang, "tui.image.failed").to_string());
+        return;
+    }
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            app.note = Some(tr(app.lang, "tui.image.failed").to_string());
+            return;
+        }
+    };
+    let _ = std::fs::remove_file(&path);
+    if bytes.len() > 4_000_000 {
+        app.note = Some(tr(app.lang, "tui.image.failed").to_string());
+        return;
+    }
+    app.images.push(ImageInput {
+        mime: "image/png".to_string(),
+        base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+    });
+    app.note = Some(format!(
+        "{}: {}",
+        tr(app.lang, "tui.image.attached"),
+        app.images.len()
+    ));
+}
+
 fn editor_command() -> (String, Vec<String>) {
     let raw = std::env::var("VISUAL")
         .ok()
@@ -670,6 +715,7 @@ fn start_turn(
         &fh_store::home(),
         app.trust == fh_store::Trust::Always,
     );
+    let images = std::mem::take(&mut app.images);
     let cfg = AgentConfig {
         max_turns: options.max_turns,
         transcript_path: options.session.transcript_path(),
@@ -677,6 +723,7 @@ fn start_turn(
         workdir: workdir.clone(),
         session_dir: Some(options.session.dir().to_path_buf()),
         context,
+        images,
         usage_sink: Some(UsageSink::new(move |input_tokens, output_tokens| {
             let _ = usage_tx.send(UiEvent::Usage {
                 input_tokens,

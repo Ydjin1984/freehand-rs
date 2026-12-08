@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use fh_core::ImageInput;
 use fh_store::Trust;
 use ratatui::text::Line;
 
@@ -312,6 +313,8 @@ pub struct App {
     pub turn_output: u64,
     /// Политика доверия к инструкциям проекта.
     pub trust: Trust,
+    /// Приложенные изображения.
+    pub images: Vec<ImageInput>,
     /// История отправленного.
     pub history: Vec<String>,
     /// Позиция в истории.
@@ -355,6 +358,7 @@ impl App {
             turn_input: 0,
             turn_output: 0,
             trust: Trust::Always,
+            images: Vec::new(),
             history: Vec::new(),
             history_at: None,
             last_turns: 0,
@@ -382,6 +386,7 @@ impl App {
     pub fn begin(&mut self, prompt: &str) {
         self.turn_input = 0;
         self.turn_output = 0;
+        self.images.clear();
         for branch in &mut self.branches {
             branch.done = true;
             branch.revision = branch.revision.wrapping_add(1);

@@ -395,8 +395,8 @@ pub const CATALOG: &[Entry] = &[
     },
     Entry {
         key: "tui.help",
-        ru: "Enter — отправить\nEsc — отмена или очистка ввода\nCtrl-C — отмена, без хода — выход\nCtrl-D — выход\nCtrl-G — написать сообщение в редакторе\nCtrl-O — полный вывод вызова\nCtrl-L — перерисовать экран\nPgUp / PgDn — прокрутка ленты\n↑ / ↓ — история ввода\nAlt+Enter / Ctrl-J — перенос строки\n? — эта справка\n/quit — выход, /help — справка\n/model <имя> — сменить модель\n/trust — доверие к папкам\n/elevate — перезапуск с UAC",
-        en: "Enter — send\nEsc — stop or clear the input\nCtrl-C — stop; when idle, quit\nCtrl-D — quit\nCtrl-G — write the message in an editor\nCtrl-O — full tool output\nCtrl-L — redraw\nPgUp / PgDn — scroll the feed\n↑ / ↓ — input history\nAlt+Enter / Ctrl-J — new line\n? — this help\n/quit — quit, /help — help\n/model <name> — switch model\n/trust — folder trust\n/elevate — relaunch with UAC",
+        ru: "Enter — отправить\nEsc — отмена или очистка ввода\nCtrl-C — отмена, без хода — выход\nCtrl-D — выход\nCtrl-G — написать сообщение в редакторе, Ctrl-V — прикрепить изображение\nCtrl-O — полный вывод вызова\nCtrl-L — перерисовать экран\nPgUp / PgDn — прокрутка ленты\n↑ / ↓ — история ввода\nAlt+Enter / Ctrl-J — перенос строки\n? — эта справка\n/quit — выход, /help — справка\n/model <имя> — сменить модель\n/trust — доверие к папкам\n/elevate — перезапуск с UAC",
+        en: "Enter — send\nEsc — stop or clear the input\nCtrl-C — stop; when idle, quit\nCtrl-D — quit\nCtrl-G — write the message in an editor, Ctrl-V — attach an image\nCtrl-O — full tool output\nCtrl-L — redraw\nPgUp / PgDn — scroll the feed\n↑ / ↓ — input history\nAlt+Enter / Ctrl-J — new line\n? — this help\n/quit — quit, /help — help\n/model <name> — switch model\n/trust — folder trust\n/elevate — relaunch with UAC",
     },
     Entry {
         key: "tui.editor.failed",
@@ -442,6 +442,16 @@ pub const CATALOG: &[Entry] = &[
         key: "tui.elevate.failed",
         ru: "Не удалось перезапустить с правами администратора",
         en: "Could not relaunch as administrator",
+    },
+    Entry {
+        key: "tui.image.attached",
+        ru: "Изображение прикреплено",
+        en: "Image attached",
+    },
+    Entry {
+        key: "tui.image.failed",
+        ru: "Не удалось вставить изображение",
+        en: "Could not paste the image",
     },
     Entry {
         key: "tui.search",

@@ -3,14 +3,15 @@
 //! W0: `doctor`, `plan`. W1: `-p` и `--json`. W2: сессии, undo, импорт.
 
 use std::io::IsTerminal;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::Engine;
 use clap::{Parser, Subcommand};
-use fh_core::{AgentConfig, SeqEvent, ShellExecutor};
+use fh_core::{AgentConfig, ImageInput, SeqEvent, ShellExecutor};
 use fh_i18n::{tr, Lang};
 use fh_providers::ChatClient;
 use fh_shell::ShellConfig;
@@ -56,6 +57,10 @@ struct Cli {
     /// Модель
     #[arg(long = "model")]
     model: Option<String>,
+
+    /// Изображение к задаче (можно несколько)
+    #[arg(long = "image", value_name = "PATH")]
+    image: Vec<PathBuf>,
 
     /// Имя переменной окружения с ключом (по умолчанию OPENAI_API_KEY)
     #[arg(long = "api-key-env")]
@@ -269,6 +274,7 @@ fn print_help(lang: Lang) {
             println!("      --api-base <URL>    корень API, включая /v1");
             println!("      --model <имя>       модель провайдера");
             println!("      --api-key-env <имя> переменная с ключом (по умолчанию OPENAI_API_KEY)");
+            println!("      --image <путь>      изображение к задаче (можно несколько)");
             println!("      --max-turns <N>     предел ходов (по умолчанию 100)");
             println!("      --context-window <N> окно контекста для шкалы TUI");
             println!("      --no-shell          запретить исполнение команд");
@@ -309,6 +315,7 @@ fn print_help(lang: Lang) {
             println!("      --api-base <URL>   API root including /v1");
             println!("      --model <name>     provider model");
             println!("      --api-key-env <n>  env var with the key (default OPENAI_API_KEY)");
+            println!("      --image <path>     image attached to the task (repeatable)");
             println!("      --max-turns <N>    turn limit (default 100)");
             println!("      --context-window <N> context window for the TUI scale");
             println!("      --no-shell         forbid command execution");
@@ -333,6 +340,29 @@ fn mark(ok: bool) -> &'static str {
     } else {
         "[-]"
     }
+}
+
+fn load_image(path: &Path) -> Result<ImageInput, String> {
+    let bytes = std::fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
+    if bytes.len() > 4_000_000 {
+        return Err(format!("{}: больше 4 МБ", path.display()));
+    }
+    let mime = match path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        _ => return Err(format!("{}: нужен png/jpg/webp/gif", path.display())),
+    };
+    Ok(ImageInput {
+        mime: mime.to_string(),
+        base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+    })
 }
 
 fn models_cmd(lang: Lang) -> i32 {
@@ -689,6 +719,13 @@ async fn run_task_async(cli: &Cli, lang: Lang, task: &str) -> i32 {
         &fh_store::home(),
         config.trust == fh_store::Trust::Always,
     );
+    let images = match cli.image.iter().map(|path| load_image(path)).collect() {
+        Ok(images) => images,
+        Err(err) => {
+            eprintln!("{err}");
+            return 2;
+        }
+    };
     let cfg = AgentConfig {
         max_turns: cli.max_turns,
         transcript_path,
@@ -696,6 +733,7 @@ async fn run_task_async(cli: &Cli, lang: Lang, task: &str) -> i32 {
         workdir,
         session_dir,
         context,
+        images,
         ..AgentConfig::default()
     };
 
