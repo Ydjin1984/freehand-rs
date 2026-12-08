@@ -49,6 +49,8 @@ pub enum Delta {
         input_tokens: u64,
         /// Токены выхода.
         output_tokens: u64,
+        /// Токены входа из кэша.
+        cached_tokens: u64,
     },
 }
 
@@ -265,6 +267,10 @@ impl ChatClient {
                     .send(Ok(Delta::Usage {
                         input_tokens: input,
                         output_tokens: output,
+                        cached_tokens: usage
+                            .get("cache_read_input_tokens")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0),
                     }))
                     .await;
             }
@@ -489,11 +495,12 @@ async fn emit_delta(
 ) -> Result<(), ProviderError> {
     let value: Value =
         serde_json::from_str(data).map_err(|e| ProviderError::Protocol(format!("не JSON: {e}")))?;
-    if let Some((input_tokens, output_tokens)) = usage_from(&value) {
+    if let Some((input_tokens, output_tokens, cached_tokens)) = usage_from(&value) {
         let _ = tx
             .send(Ok(Delta::Usage {
                 input_tokens,
                 output_tokens,
+                cached_tokens,
             }))
             .await;
     }
@@ -558,7 +565,7 @@ fn retry_delay(
     RETRY_BASE * 2u32.pow(attempt.min(3))
 }
 
-fn usage_from(value: &Value) -> Option<(u64, u64)> {
+fn usage_from(value: &Value) -> Option<(u64, u64, u64)> {
     let usage = value.get("usage")?;
     let input = usage
         .get("prompt_tokens")
@@ -568,7 +575,13 @@ fn usage_from(value: &Value) -> Option<(u64, u64)> {
         .get("completion_tokens")
         .or_else(|| usage.get("output_tokens"))?
         .as_u64()?;
-    Some((input, output))
+    let cached = usage
+        .get("prompt_tokens_details")
+        .and_then(|details| details.get("cached_tokens"))
+        .or_else(|| usage.get("cache_read_input_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    Some((input, output, cached))
 }
 
 /// Разбор SSE-потока по границам чанков: сервер может разрезать строку где угодно.
@@ -641,11 +654,16 @@ mod tests {
             r#"{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5}}"#,
         )
         .expect("json");
-        assert_eq!(usage_from(&openai), Some((10, 5)));
+        assert_eq!(usage_from(&openai), Some((10, 5, 0)));
+        let cached: Value = serde_json::from_str(
+            r#"{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":7}}}"#,
+        )
+        .expect("json");
+        assert_eq!(usage_from(&cached), Some((10, 5, 7)));
         let other: Value =
             serde_json::from_str(r#"{"usage":{"input_tokens":7,"output_tokens":2}}"#)
                 .expect("json");
-        assert_eq!(usage_from(&other), Some((7, 2)));
+        assert_eq!(usage_from(&other), Some((7, 2, 0)));
         assert_eq!(usage_from(&serde_json::json!({"choices": []})), None);
     }
 

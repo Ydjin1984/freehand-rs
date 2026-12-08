@@ -11,9 +11,9 @@
 Главное, чего не хватает для поведения «как оригинал»:
 
 1. Контекст первого сообщения: environment, `AGENTS.md`/`CLAUDE.md`, skills — уже есть; MCP-нота ещё нет, статусной строки нет.
-2. Статусная строка после хода (turn, context, tokens, elapsed) — уже есть; cost/cached пока нет.
+2. Статусная строка после хода (turn, context, tokens, cached, elapsed) — уже есть; cost пока нет.
 3. Провайдеры: Responses, Copilot, Bedrock/Azure/Vertex; Anthropic Messages и OpenAI Chat уже есть.
-4. MCP HTTP уже есть (list/tools/call), stdio нет; ACP, hooks и пользовательские команды — нет.
+4. MCP HTTP и stdio уже есть (list/tools/call); ACP, hooks и пользовательские команды — нет.
 5. Веб-интерфейс, desktop, workbench (файлы, git, терминалы) — нет.
 6. TUI-команды и клавиши: 21 команда и часть клавиш, включая `Ctrl-Z`, `Esc Esc`, `!`-команды.
 7. Экспорт, статистика, gc, trace, fork, rename, удаление сессий.
@@ -27,8 +27,8 @@
 | Группа | Оригинал | У нас | Статус |
 |---|---|---|---|
 | Цикл, инструмент, транскрипт | один `bash`, правки транскрипта между ходами, отмена | `shell`/PowerShell, правки между ходами, отмена, Job Object | частично: нет статусной строки, изображений, retry |
-| Контекст первого сообщения | environment + AGENTS/CLAUDE + skills + MCP | environment + AGENTS/CLAUDE + skills; MCP нет | частично |
-| Метр, стоимость, лимиты | токены, cached, cost, context window, max_cost | usage, шкала, `--context-window`; без cost/cached/лимитов | частично |
+| Контекст первого сообщения | environment + AGENTS/CLAUDE + skills + MCP | environment + AGENTS/CLAUDE + skills + `<mcp>` | частично |
+| Метр, стоимость, лимиты | токены, cached, cost, context window, max_cost | usage, cached, шкала, `--context-window`; без cost/лимитов | частично |
 | Сессии | create/resume/fork/rename/export/rm/stats/gc | create/resume/import/undo | частично |
 | TUI | 20 клавиш, 25 слэш-команд, `!`/`@` | основные клавиши, 4 команды | частично |
 | CLI | 15 подкоманд, `-c`/`--resume`/`--fork`/`--effort` | 6 подкоманд (doctor, models, mcp, sessions, plan, undo) | частично |
@@ -63,7 +63,6 @@
 | `Ctrl-Z` | suspend в shell, `fg` возвращает |
 | `Ctrl-X Ctrl-E` | второй вход в редактор |
 | `Esc Esc` | очистить ввод или rewind к сообщению |
-| `↑` на пустом вводе во время хода | отозвать последнее сообщение из очереди |
 | `n`/`N` в `Ctrl-F` | следующее/предыдущее совпадение |
 | `Alt-P` как picker | у нас только подстановка `/model ` |
 
@@ -80,7 +79,7 @@
 - `<skills>`: имя, описание и путь каждой skill;
 - MCP-нота, если настроены серверы.
 
-У нас `<context>` собирается: environment, пользовательский и проектные `AGENTS.md`/`CLAUDE.md`, `<skills>` и `<mcp>` для HTTP-серверов. После каждого хода в транскрипт добавляется `[harness] turn N | context ... tokens | total in/out ... | ... elapsed` — модель её видит. Отличия: MCP stdio, `cost`/`cached` и Anthropic/Responses.
+У нас `<context>` собирается: environment, пользовательский и проектные `AGENTS.md`/`CLAUDE.md`, `<skills>` и `<mcp>` для HTTP- и stdio-серверов. После каждого хода в транскрипт добавляется `[harness] turn N | context ... tokens | total in/out ... | ... elapsed` — модель её видит. Отличия: MCP stdio, `cost`/`cached` и Anthropic/Responses.
 
 ## Что уже паритетно
 
@@ -105,7 +104,7 @@
 
 | Приоритет | Работа | Оценка |
 |---|---|---|
-| P0 | Responses, cost/cached; Anthropic, MCP-нота, изображения, retry/backoff, environment/AGENTS/skills и статусная строка уже есть | 1–3 дня |
+| P0 | Responses, cost; Anthropic, cached, MCP-нота, изображения, retry/backoff, environment/AGENTS/skills и статусная строка уже есть | 1–3 дня |
 | P1 | Остальные клавиши и 21 слэш-команда, `!`, `@`, fork/export/stats, `-c` | 5–7 дней |
 | P2 | MCP, ACP, skills, пользовательские команды, hooks, trust | 8–12 дней |
 | P3 | Web (HTTP+SSE), workbench (файлы/git/PTY), desktop | 30–45 дней |

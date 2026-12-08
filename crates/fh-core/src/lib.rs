@@ -56,17 +56,17 @@ pub struct ImageInput {
 
 /// Приёмник расхода токенов за запрос.
 #[derive(Clone)]
-pub struct UsageSink(Arc<dyn Fn(u64, u64) + Send + Sync>);
+pub struct UsageSink(Arc<dyn Fn(u64, u64, u64) + Send + Sync>);
 
 impl UsageSink {
     /// Новый приёмник.
-    pub fn new(report: impl Fn(u64, u64) + Send + Sync + 'static) -> Self {
+    pub fn new(report: impl Fn(u64, u64, u64) + Send + Sync + 'static) -> Self {
         Self(Arc::new(report))
     }
 
     /// Сообщить расход: вход и выход.
-    pub fn report(&self, input_tokens: u64, output_tokens: u64) {
-        (self.0)(input_tokens, output_tokens);
+    pub fn report(&self, input_tokens: u64, output_tokens: u64, cached_tokens: u64) {
+        (self.0)(input_tokens, output_tokens, cached_tokens);
     }
 }
 
@@ -276,6 +276,7 @@ pub async fn run_task_with(
     let mut model_calls = 0u64;
     let mut input_tokens = 0u64;
     let mut output_tokens = 0u64;
+    let mut cached_tokens = 0u64;
     let mut last_context = 0u64;
 
     for turn in 1..=cfg.max_turns {
@@ -341,12 +342,14 @@ pub async fn run_task_with(
                 Ok(Delta::Usage {
                     input_tokens: request_input,
                     output_tokens: request_output,
+                    cached_tokens: request_cached,
                 }) => {
                     input_tokens = input_tokens.saturating_add(request_input);
                     output_tokens = output_tokens.saturating_add(request_output);
+                    cached_tokens = cached_tokens.saturating_add(request_cached);
                     last_context = request_input;
                     if let Some(sink) = &cfg.usage_sink {
-                        sink.report(request_input, request_output);
+                        sink.report(request_input, request_output, request_cached);
                     }
                 }
                 Err(err) => {
@@ -373,6 +376,7 @@ pub async fn run_task_with(
                 last_context,
                 input_tokens,
                 output_tokens,
+                cached_tokens,
                 started,
             );
             write_transcript(&cfg.transcript_path, &messages)?;
@@ -528,6 +532,7 @@ pub async fn run_task_with(
             last_context,
             input_tokens,
             output_tokens,
+            cached_tokens,
             started,
         );
         write_transcript(&cfg.transcript_path, &messages)?;
@@ -580,6 +585,7 @@ fn user_content(text: &str, images: &[ImageInput]) -> Value {
     Value::Array(parts)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn append_status(
     messages: &mut Vec<Value>,
     cfg: &AgentConfig,
@@ -587,6 +593,7 @@ fn append_status(
     context: u64,
     input: u64,
     output: u64,
+    cached: u64,
     started: Instant,
 ) {
     if !cfg.status_line {
@@ -598,8 +605,13 @@ fn append_status(
     } else {
         format!("{:.1} min", seconds / 60.0)
     };
+    let cached = if cached > 0 {
+        format!(" | cached {cached}")
+    } else {
+        String::new()
+    };
     let note = format!(
-        "[harness] turn {turn} | context {context} tokens | total in {input} out {output} | {elapsed} elapsed"
+        "[harness] turn {turn} | context {context} tokens | total in {input} out {output}{cached} | {elapsed} elapsed"
     );
     messages.push(json!({ "role": "user", "content": note }));
 }
@@ -652,11 +664,11 @@ mod usage_tests {
         let total = Arc::new(AtomicU64::new(0));
         let sink = UsageSink::new({
             let total = Arc::clone(&total);
-            move |input, output| {
+            move |input, output, _cached| {
                 total.fetch_add(input + output, Ordering::SeqCst);
             }
         });
-        sink.report(3, 4);
+        sink.report(3, 4, 0);
         assert_eq!(total.load(Ordering::SeqCst), 7);
     }
 }

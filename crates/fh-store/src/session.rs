@@ -344,7 +344,7 @@ impl Session {
     }
 
     /// Прибавить расход токенов к .state/meta.json.
-    pub fn record_usage(&self, input: u64, output: u64) -> Result<(), StoreError> {
+    pub fn record_usage(&self, input: u64, output: u64, cached: u64) -> Result<(), StoreError> {
         let path = self.dir.join(".state").join("meta.json");
         let mut meta = std::fs::read_to_string(&path)
             .ok()
@@ -361,8 +361,14 @@ impl Session {
             .and_then(Value::as_u64)
             .unwrap_or(0)
             .saturating_add(output);
+        let cached_total = meta
+            .get("cached_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            .saturating_add(cached);
         meta["input_tokens"] = json!(input_total);
         meta["output_tokens"] = json!(output_total);
+        meta["cached_tokens"] = json!(cached_total);
         meta["updated"] = json!(now_unix());
         atomic_write(&path, serde_json::to_string_pretty(&meta)?.as_bytes())
     }

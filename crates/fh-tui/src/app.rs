@@ -58,6 +58,7 @@ enum UiEvent {
     Usage {
         input_tokens: u64,
         output_tokens: u64,
+        cached_tokens: u64,
     },
     Done(Result<String, String>),
 }
@@ -235,7 +236,7 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
                             if ok && (app.turn_input > 0 || app.turn_output > 0) {
                                 let _ = options
                                     .session
-                                    .record_usage(app.turn_input, app.turn_output);
+                                    .record_usage(app.turn_input, app.turn_output, app.turn_cached);
                             }
                             app.finish(result);
                             if ok {
@@ -277,7 +278,8 @@ fn apply(app: &mut App, event: UiEvent, session: &Session) {
         UiEvent::Usage {
             input_tokens,
             output_tokens,
-        } => app.add_usage(input_tokens, output_tokens),
+            cached_tokens,
+        } => app.add_usage(input_tokens, output_tokens, cached_tokens),
         UiEvent::Done(result) => {
             let turns = app.last_turns;
             if result.is_ok() && turns > 0 {
@@ -892,13 +894,14 @@ fn slash_command(app: &mut App) -> Action {
         }
         "usage" => {
             app.note = Some(format!(
-                "{}: context {} · in {} out {}",
+                "{}: context {} · in {} out {} · cached {}",
                 tr(app.lang, "tui.usage"),
                 app.context_used
                     .map(|used| used.to_string())
                     .unwrap_or_else(|| "—".to_string()),
                 app.turn_input,
-                app.turn_output
+                app.turn_output,
+                app.turn_cached
             ));
             Action::None
         }
@@ -1204,12 +1207,15 @@ fn start_turn(
         session_dir: Some(options.session.dir().to_path_buf()),
         context,
         images,
-        usage_sink: Some(UsageSink::new(move |input_tokens, output_tokens| {
-            let _ = usage_tx.send(UiEvent::Usage {
-                input_tokens,
-                output_tokens,
-            });
-        })),
+        usage_sink: Some(UsageSink::new(
+            move |input_tokens, output_tokens, cached_tokens| {
+                let _ = usage_tx.send(UiEvent::Usage {
+                    input_tokens,
+                    output_tokens,
+                    cached_tokens,
+                });
+            },
+        )),
         ..AgentConfig::default()
     };
     let (api, base, key) = workspace

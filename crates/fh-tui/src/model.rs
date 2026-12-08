@@ -363,6 +363,8 @@ pub struct App {
     pub turn_input: u64,
     /// Токены выхода текущего хода.
     pub turn_output: u64,
+    /// Токены из кэша за ход.
+    pub turn_cached: u64,
     /// Политика доверия к инструкциям проекта.
     pub trust: Trust,
     /// Приложенные изображения.
@@ -431,6 +433,7 @@ impl App {
             context_window: None,
             turn_input: 0,
             turn_output: 0,
+            turn_cached: 0,
             trust: Trust::Always,
             images: Vec::new(),
             menu: None,
@@ -471,6 +474,7 @@ impl App {
     pub fn begin(&mut self, prompt: &str) {
         self.turn_input = 0;
         self.turn_output = 0;
+        self.turn_cached = 0;
         self.images.clear();
         self.menu = None;
         self.pasted_lines = None;
@@ -680,10 +684,11 @@ impl App {
     }
 
     /// Учесть расход токенов запроса: контекст и сумма хода.
-    pub fn add_usage(&mut self, input: u64, output: u64) {
+    pub fn add_usage(&mut self, input: u64, output: u64, cached: u64) {
         self.context_used = Some(input.saturating_add(output));
         self.turn_input = self.turn_input.saturating_add(input);
         self.turn_output = self.turn_output.saturating_add(output);
+        self.turn_cached = self.turn_cached.saturating_add(cached);
     }
 
     /// Процент контекста, если известны токены и окно.
@@ -1264,7 +1269,7 @@ mod tests {
     fn usage_updates_context_and_turn() {
         let mut app = App::new(Lang::Ru, "m", "c");
         app.context_window = Some(200);
-        app.add_usage(100, 50);
+        app.add_usage(100, 50, 0);
         assert_eq!(app.context_used, Some(150));
         assert_eq!(app.context_percent(), Some(75));
         assert_eq!(app.turn_input, 100);
