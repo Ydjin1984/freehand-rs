@@ -328,15 +328,16 @@ impl Session {
         )
     }
 
-    /// Отметить завершённый ход в .state/meta.json, сохранив чужие поля.
-    pub fn record_turn(&self, turn: u32) -> Result<(), StoreError> {
+    /// Прибавить завершённые ходы к счётчику .state/meta.json, сохранив чужие поля.
+    pub fn record_turn(&self, turns: u32) -> Result<(), StoreError> {
         let path = self.dir.join(".state").join("meta.json");
         let mut meta = std::fs::read_to_string(&path)
             .ok()
             .and_then(|text| serde_json::from_str::<Value>(&text).ok())
             .filter(Value::is_object)
             .unwrap_or_else(|| json!({}));
-        meta["turn"] = json!(turn);
+        let done = meta.get("turn").and_then(Value::as_u64).unwrap_or(0) as u32;
+        meta["turn"] = json!(done.saturating_add(turns));
         meta["status"] = json!("idle");
         meta["updated"] = json!(now_unix());
         atomic_write(&path, serde_json::to_string_pretty(&meta)?.as_bytes())
