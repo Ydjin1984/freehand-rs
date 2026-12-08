@@ -1,129 +1,428 @@
-//! Ядро агента: типы сообщений и транскрипта.
+//! Ядро агента: транскрипт, цикл вызова модели и инструментов, события.
 //!
-//! Формат совместим с `transcript.json` Python-оригинала (Freehand, MIT):
-//! те же имена полей, чтобы существующие сессии читались без миграции.
+//! W1: один инструмент `shell`, один провайдер (`openai-chat`), запись
+//! транскрипта в файл прогона. Сессии и undo — W2.
 
-use serde::{Deserialize, Serialize};
+mod events;
+mod message;
 
-/// Роль участника разговора.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Role {
-    /// Пользователь.
-    User,
-    /// Модель.
-    Assistant,
-    /// Результат вызова инструмента.
-    Tool,
-}
-
-/// Часть содержимого сообщения.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum ContentPart {
-    /// Текст.
-    Text { text: String },
-    /// Изображение (base64 и медиатип).
-    Image { media_type: String, data: String },
-}
-
-/// Запись транскрипта.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Message {
-    /// Кто говорит.
-    pub role: Role,
-    /// Части содержимого.
-    #[serde(default)]
-    pub content: Vec<ContentPart>,
-    /// Вызовы инструментов (для assistant).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tool_calls: Vec<ToolCall>,
-    /// Идентификатор вызова, на который отвечает tool-сообщение.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_call_id: Option<String>,
-}
-
-/// Вызов инструмента моделью.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ToolCall {
-    /// Идентификатор вызова.
-    pub id: String,
-    /// Имя инструмента.
-    pub name: String,
-    /// Аргументы как JSON-значение.
-    pub arguments: serde_json::Value,
-}
-
-impl Message {
-    /// Текстовое сообщение пользователя.
-    pub fn user(text: impl Into<String>) -> Self {
-        Self {
-            role: Role::User,
-            content: vec![ContentPart::Text { text: text.into() }],
-            tool_calls: Vec::new(),
-            tool_call_id: None,
-        }
-    }
-
-    /// Склеенный текст всех текстовых частей.
-    pub fn text(&self) -> String {
-        self.content
-            .iter()
-            .filter_map(|part| match part {
-                ContentPart::Text { text } => Some(text.as_str()),
-                ContentPart::Image { .. } => None,
-            })
-            .collect::<Vec<_>>()
-            .join("")
-    }
-}
-
-/// Метаданные сессии.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SessionMeta {
-    /// Идентификатор сессии.
-    pub id: String,
-    /// Рабочий каталог.
-    pub workdir: String,
-    /// Модель.
-    #[serde(default)]
-    pub model: Option<String>,
-    /// Провайдер.
-    #[serde(default)]
-    pub provider: Option<String>,
-}
+pub use message::{ContentPart, Message, Role, SessionMeta, ToolCall};
 
 /// Версия ядра.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::time::Duration;
 
-    #[test]
-    fn text_message_roundtrip() {
-        let msg = Message::user("привет");
-        let json = serde_json::to_string(&msg).expect("сериализация");
-        assert!(json.contains("\"role\":\"user\""));
-        let back: Message = serde_json::from_str(&json).expect("десериализация");
-        assert_eq!(back, msg);
-        assert_eq!(back.text(), "привет");
+use fh_providers::{ChatClient, Delta, ProviderError};
+use fh_shell::{Outcome, RunResult, ShellConfig, ShellMode};
+use serde_json::{json, Value};
+use thiserror::Error;
+use tokio_util::sync::CancellationToken;
+
+pub use events::{Event, SeqEvent};
+pub use fh_shell::ShellMode as ShellPolicy;
+
+/// Системный промпт (upstream-текст, адаптированный под `shell`).
+pub const SYSTEM_PROMPT: &str = include_str!("prompt.md");
+
+/// Ошибка прогона.
+#[derive(Debug, Error)]
+pub enum AgentError {
+    /// Ошибка провайдера.
+    #[error("провайдер: {0}")]
+    Provider(#[from] ProviderError),
+    /// Обрыв или ошибка потока.
+    #[error("поток: {0}")]
+    Stream(String),
+    /// Транскрипт не удалось прочитать или записать.
+    #[error("транскрипт: {0}")]
+    Transcript(String),
+}
+
+/// Настройки прогона.
+#[derive(Debug, Clone)]
+pub struct AgentConfig {
+    /// Максимум ходов.
+    pub max_turns: u32,
+    /// Файл транскрипта прогона.
+    pub transcript_path: PathBuf,
+    /// Системный промпт.
+    pub system_prompt: String,
+}
+
+impl Default for AgentConfig {
+    fn default() -> Self {
+        Self {
+            max_turns: 100,
+            transcript_path: std::env::temp_dir().join("freehand-rs-transcript.json"),
+            system_prompt: SYSTEM_PROMPT.to_string(),
+        }
+    }
+}
+
+/// Исполнитель команд: подменяется в тестах паритета.
+pub trait ToolExecutor: Send + Sync {
+    /// Выполнить команду.
+    fn run<'a>(
+        &'a self,
+        command: &'a str,
+        timeout: Option<Duration>,
+        cancel: CancellationToken,
+    ) -> Pin<Box<dyn std::future::Future<Output = RunResult> + Send + 'a>>;
+}
+
+/// Исполнитель поверх `fh-shell`.
+pub struct ShellExecutor {
+    /// Конфигурация оболочки.
+    pub cfg: ShellConfig,
+}
+
+impl ShellExecutor {
+    /// Новый исполнитель.
+    pub fn new(cfg: ShellConfig) -> Self {
+        Self { cfg }
+    }
+}
+
+impl ToolExecutor for ShellExecutor {
+    fn run<'a>(
+        &'a self,
+        command: &'a str,
+        timeout: Option<Duration>,
+        cancel: CancellationToken,
+    ) -> Pin<Box<dyn std::future::Future<Output = RunResult> + Send + 'a>> {
+        let mut cfg = self.cfg.clone();
+        if let Some(timeout) = timeout {
+            cfg.timeout = timeout;
+        }
+        Box::pin(async move { fh_shell::run(command, &cfg, cancel).await })
+    }
+}
+
+/// Описание инструмента для модели: фактическая оболочка и её синтаксис.
+pub fn shell_tool(description: &str) -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": "shell",
+            "description": description,
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "command": { "type": "string", "description": "The command to run." },
+                    "timeout_s": { "type": "integer", "description": "Optional timeout in seconds." }
+                },
+                "required": ["command"]
+            }
+        }
+    })
+}
+
+#[derive(Default)]
+struct PendingCall {
+    id: String,
+    name: String,
+    args: String,
+}
+
+fn emit(on_event: &mut (dyn FnMut(&SeqEvent) + Send), seq: &mut u64, event: Event) {
+    *seq += 1;
+    let wrapped = SeqEvent { seq: *seq, event };
+    on_event(&wrapped);
+}
+
+fn truncate_preview(text: &str, limit: usize) -> String {
+    let mut out: String = text.chars().take(limit).collect();
+    if text.chars().count() > limit {
+        out.push('…');
+    }
+    out
+}
+
+fn write_transcript(path: &Path, messages: &[Value]) -> Result<(), AgentError> {
+    let text = serde_json::to_string_pretty(messages)
+        .map_err(|e| AgentError::Transcript(e.to_string()))?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| AgentError::Transcript(e.to_string()))?;
+    }
+    std::fs::write(path, text).map_err(|e| AgentError::Transcript(e.to_string()))
+}
+
+fn read_transcript(path: &Path) -> Option<Vec<Value>> {
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str::<Vec<Value>>(&text).ok()
+}
+
+/// Один прогон задачи. Возвращает финальный текст модели.
+pub async fn run_task(
+    client: &ChatClient,
+    executor: &dyn ToolExecutor,
+    cfg: &AgentConfig,
+    task: &str,
+    cancel: CancellationToken,
+    on_event: &mut (dyn FnMut(&SeqEvent) + Send),
+) -> Result<String, AgentError> {
+    let tool = shell_tool(&fh_shell::tool_description(&ShellConfig::default()));
+    let mut messages = vec![
+        json!({ "role": "system", "content": cfg.system_prompt.replace("{transcript_path}", &cfg.transcript_path.display().to_string()).replace("{image_part}", "(image)") }),
+        json!({ "role": "user", "content": task }),
+    ];
+    write_transcript(&cfg.transcript_path, &messages)?;
+
+    let mut seq = 0u64;
+
+    for turn in 1..=cfg.max_turns {
+        emit(on_event, &mut seq, Event::TurnStarted { turn_id: turn });
+
+        if cancel.is_cancelled() {
+            emit(
+                on_event,
+                &mut seq,
+                Event::Error {
+                    message: "отменено".into(),
+                },
+            );
+            return Err(AgentError::Stream("отменено".into()));
+        }
+
+        let mut rx = client
+            .stream(&messages, std::slice::from_ref(&tool))
+            .await?;
+
+        let mut text = String::new();
+        let mut calls: BTreeMap<usize, PendingCall> = BTreeMap::new();
+
+        while let Some(item) = rx.recv().await {
+            match item {
+                Ok(Delta::Text(delta)) => {
+                    text.push_str(&delta);
+                    emit(
+                        on_event,
+                        &mut seq,
+                        Event::Text {
+                            turn_id: turn,
+                            delta,
+                        },
+                    );
+                }
+                Ok(Delta::ToolCall {
+                    index,
+                    id,
+                    name,
+                    args,
+                }) => {
+                    let entry = calls.entry(index).or_default();
+                    if let Some(id) = id {
+                        entry.id = id;
+                    }
+                    if let Some(name) = name {
+                        entry.name.push_str(&name);
+                    }
+                    if let Some(args) = args {
+                        entry.args.push_str(&args);
+                    }
+                }
+                Ok(Delta::Finish(_)) => {}
+                Err(err) => {
+                    emit(
+                        on_event,
+                        &mut seq,
+                        Event::Error {
+                            message: err.to_string(),
+                        },
+                    );
+                    return Err(AgentError::Provider(err));
+                }
+            }
+        }
+
+        // Модель закончила без инструментов — это финальный ответ.
+        if calls.is_empty() {
+            messages.push(json!({ "role": "assistant", "content": text }));
+            write_transcript(&cfg.transcript_path, &messages)?;
+            emit(on_event, &mut seq, Event::TurnFinished { turn_id: turn });
+            emit(
+                on_event,
+                &mut seq,
+                Event::Result {
+                    text: text.clone(),
+                    turns: turn,
+                },
+            );
+            return Ok(text);
+        }
+
+        let mut assistant = json!({ "role": "assistant", "content": text });
+        let mut tool_calls_json = Vec::new();
+        for call in calls.values() {
+            tool_calls_json.push(json!({
+                "id": call.id,
+                "type": "function",
+                "function": { "name": call.name, "arguments": call.args }
+            }));
+        }
+        assistant["tool_calls"] = Value::Array(tool_calls_json);
+        messages.push(assistant);
+        write_transcript(&cfg.transcript_path, &messages)?;
+
+        for call in calls.values() {
+            let call_id = call.id.clone();
+            let parsed: Result<Value, _> = serde_json::from_str(&call.args);
+            let (command, timeout_s) = match parsed {
+                Ok(value) => (
+                    value
+                        .get("command")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    value.get("timeout_s").and_then(Value::as_u64),
+                ),
+                Err(err) => {
+                    messages.push(json!({
+                        "role": "tool",
+                        "tool_call_id": call_id,
+                        "content": format!("invalid tool arguments: {err}")
+                    }));
+                    emit(
+                        on_event,
+                        &mut seq,
+                        Event::ToolFinished {
+                            turn_id: turn,
+                            call_id,
+                            outcome: "denied".into(),
+                            reason: Some("bad_arguments".into()),
+                            exit_code: None,
+                            duration_ms: 0,
+                            stdout_bytes: 0,
+                            stderr_bytes: 0,
+                            truncated: false,
+                            stderr_preview: String::new(),
+                        },
+                    );
+                    continue;
+                }
+            };
+
+            let Some(command) = command else {
+                messages.push(json!({
+                    "role": "tool",
+                    "tool_call_id": call_id,
+                    "content": "missing required argument: command"
+                }));
+                emit(
+                    on_event,
+                    &mut seq,
+                    Event::ToolFinished {
+                        turn_id: turn,
+                        call_id,
+                        outcome: "denied".into(),
+                        reason: Some("missing_command".into()),
+                        exit_code: None,
+                        duration_ms: 0,
+                        stdout_bytes: 0,
+                        stderr_bytes: 0,
+                        truncated: false,
+                        stderr_preview: String::new(),
+                    },
+                );
+                continue;
+            };
+
+            emit(
+                on_event,
+                &mut seq,
+                Event::ToolStarted {
+                    turn_id: turn,
+                    call_id: call_id.clone(),
+                    name: call.name.clone(),
+                    command: command.clone(),
+                },
+            );
+
+            let result = executor
+                .run(&command, timeout_s.map(Duration::from_secs), cancel.clone())
+                .await;
+
+            if cancel.is_cancelled() && result.outcome != Outcome::Cancelled {
+                // отмена уже отражена исходом; иначе просто не продолжаем
+            }
+
+            let content = format!(
+                "command: {command}\noutcome: {}\nexit_code: {}\nstdout:\n{}\nstderr:\n{}",
+                result.outcome.kind(),
+                result
+                    .outcome
+                    .exit_code()
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| "null".into()),
+                result.stdout,
+                result.stderr
+            );
+            messages.push(json!({
+                "role": "tool",
+                "tool_call_id": call_id,
+                "content": content
+            }));
+
+            emit(
+                on_event,
+                &mut seq,
+                Event::ToolFinished {
+                    turn_id: turn,
+                    call_id,
+                    outcome: result.outcome.kind().to_string(),
+                    reason: result.outcome.reason().map(str::to_string),
+                    exit_code: result.outcome.exit_code(),
+                    duration_ms: result.duration.as_millis() as u64,
+                    stdout_bytes: result.stdout_bytes,
+                    stderr_bytes: result.stderr_bytes,
+                    truncated: result.truncated,
+                    stderr_preview: truncate_preview(&result.stderr, 300),
+                },
+            );
+        }
+
+        write_transcript(&cfg.transcript_path, &messages)?;
+        emit(on_event, &mut seq, Event::TurnFinished { turn_id: turn });
+
+        // Модель могла отредактировать транскрипт между ходами.
+        if let Some(edited) = read_transcript(&cfg.transcript_path) {
+            if edited != messages {
+                messages = edited;
+            }
+        }
+
+        if cancel.is_cancelled() {
+            emit(
+                on_event,
+                &mut seq,
+                Event::Error {
+                    message: "отменено".into(),
+                },
+            );
+            return Err(AgentError::Stream("отменено".into()));
+        }
     }
 
-    #[test]
-    fn tool_call_roundtrip() {
-        let msg = Message {
-            role: Role::Assistant,
-            content: Vec::new(),
-            tool_calls: vec![ToolCall {
-                id: "call_1".into(),
-                name: "shell".into(),
-                arguments: serde_json::json!({ "command": "dir" }),
-            }],
-            tool_call_id: None,
-        };
-        let json = serde_json::to_string(&msg).expect("сериализация");
-        let back: Message = serde_json::from_str(&json).expect("десериализация");
-        assert_eq!(back, msg);
+    emit(
+        on_event,
+        &mut seq,
+        Event::Error {
+            message: format!("достигнут максимум ходов: {}", cfg.max_turns),
+        },
+    );
+    Err(AgentError::Stream("max_turns".into()))
+}
+
+/// Строка режима оболочки для CLI.
+pub fn parse_shell_mode(deny: bool, dry_run: bool) -> ShellMode {
+    if deny {
+        ShellMode::Deny
+    } else if dry_run {
+        ShellMode::DryRun
+    } else {
+        ShellMode::Allow
     }
 }

@@ -12,7 +12,9 @@
 
 ## Статус
 
-**W0 закрыт.** Workspace `fh-core` / `fh-i18n` / `fh-cli`, локализация (ru/en), CLI `fh doctor` и `fh plan`, CI на Windows: stable и MSRV 1.85 — оба джоба зелёные. Агентный цикл ещё не перенесён — это W1.
+**W0 закрыт.** Workspace `fh-core` / `fh-i18n` / `fh-cli` / `fh-providers` / `fh-shell`, локализация (ru/en), CLI, CI на Windows (stable и MSRV 1.85).
+
+**W1 в работе.** Сквозной сценарий работает: `fh -p` получает потоковый `tool_call` от OpenAI Chat-совместимого провайдера, выполняет команду в `pwsh` через Job Object и возвращает результат модели; `--json` выдаёт NDJSON. Приёмка W1 (раздел 12 плана) ещё не закрыта: нет ZIP, теста завершения внука и прогона Python для контракта 1.
 
 Релизного ZIP пока нет: он появится по итогам M1. Проверка ZIP будет раздельной — `fh --version` без PowerShell 7, затем `fh -p` с установленным PowerShell 7 и доступным провайдером.
 
@@ -65,6 +67,20 @@ cargo build --release
 .\target\release\fh.exe doctor      # окружение: pwsh, каталог данных, кодировка
 .\target\release\fh.exe plan        # статус волн
 ```
+
+Задача без интерфейса (W1):
+
+```powershell
+$env:OPENAI_API_KEY = "<ключ>"   # имя задаётся через --api-key-env
+.\target\release\fh.exe -p "создай note.txt со строкой hello и покажи содержимое" `
+  --api-base https://<host>/v1 --model <модель>
+
+.\target\release\fh.exe -p "то же самое" --json   # NDJSON: turn_started, tool_started, tool_finished, text, result
+.\target\release\fh.exe -p "..." --dry-run        # показать команды, не исполняя
+.\target\release\fh.exe -p "..." --no-shell       # запретить исполнение
+```
+
+Коды выхода: `0` — успех, `2` — аргументы, `4` — ошибка провайдера, `5` — внутренняя ошибка.
 
 Язык интерфейса — русский по умолчанию; переключение: `--lang en` или `FREEHAND_LANG=en`.
 

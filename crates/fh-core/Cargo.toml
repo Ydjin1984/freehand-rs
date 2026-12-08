@@ -6,8 +6,17 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Ядро агента freehand-rs: сообщения, транскрипт, цикл"
+description = "Ядро агента freehand-rs: транскрипт, цикл, события, отмена"
 
 [dependencies]
+fh-providers = { path = "../fh-providers" }
+fh-shell = { path = "../fh-shell" }
 serde = { workspace = true }
 serde_json = { workspace = true }
+thiserror = "2"
+tokio = { version = "1", features = ["sync", "time", "macros", "rt"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+futures-util = "0.3"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full"] }

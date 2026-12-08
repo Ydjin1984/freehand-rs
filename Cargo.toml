@@ -4,6 +4,8 @@ members = [
     "crates/fh-core",
     "crates/fh-i18n",
     "crates/fh-cli",
+    "crates/fh-providers",
+    "crates/fh-shell",
 ]
 
 [workspace.package]
