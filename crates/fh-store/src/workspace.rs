@@ -108,6 +108,8 @@ pub struct McpServer {
     pub url: Option<String>,
     /// Описание.
     pub description: Option<String>,
+    /// Заголовки; значения могут содержать переменные окружения.
+    pub headers: BTreeMap<String, String>,
 }
 
 /// Рабочая конфигурация проекта.
@@ -321,6 +323,18 @@ fn read_mcp(path: &Path) -> Vec<McpServer> {
                 .get("description")
                 .and_then(Value::as_str)
                 .map(str::to_string),
+            headers: server
+                .get("headers")
+                .and_then(Value::as_object)
+                .map(|headers| {
+                    headers
+                        .iter()
+                        .filter_map(|(key, value)| {
+                            value.as_str().map(|value| (key.clone(), value.to_string()))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
         })
         .collect()
 }

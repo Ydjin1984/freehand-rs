@@ -81,6 +81,18 @@ flowchart TB
 
 Неизвестная команда не отправляется модели: внизу появляется подсказка. `Ctrl-G` открывает `VISUAL`/`EDITOR` (иначе `notepad`); сохранённый текст возвращается в поле ввода.
 
+### MCP
+
+HTTP-серверы из `mcp.json`:
+
+```powershell
+fh mcp list
+fh mcp tools context7
+fh mcp tools context7 resolve-library-id
+fh mcp call context7 resolve-library-id '{"libraryName":"tokio","query":"spawn"}'
+```
+
+Модель получает `<mcp>` с именами серверов и командами; вызывает их через `shell`. Stdio-серверы пока не поддержаны.
 ### Доверие
 
 По умолчанию `trust: always`: при запуске в любой папке порт читает `AGENTS.md`/`CLAUDE.md` от корня git до текущего каталога и skills из `~/.freehand-rs/skills`, `.agents/skills`, `.freehand/skills`. Это осознанное решение порта: ограничения по папкам сняты, поэтому инструкции из чужого репозитория могут влиять на модель. Переключить: `/trust ask` (только пользовательский `AGENTS.md`) или `/trust always`. Настройка хранится в `%USERPROFILE%\.freehand-rs\config.json`.

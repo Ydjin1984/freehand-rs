@@ -5,15 +5,15 @@
 
 ## Короткий ответ
 
-Полного паритета нет. Из 13 крупных групп ни одна не закрыта полностью: 9 частично, 4 не начаты.
-По объёму: оригинал — ~19,4 тыс. строк Python + ~12,6 тыс. JavaScript, 147 тестовых файлов и 1315 тестовых функций; порт — ~8,3 тыс. строк Rust и 93 теста. Это примерно четверть поверхности оригинала.
+Полного паритета нет. Из 13 крупных групп ни одна не закрыта полностью: 10 частично, 3 не начаты.
+По объёму: оригинал — ~19,4 тыс. строк Python + ~12,6 тыс. JavaScript, 147 тестовых файлов и 1315 тестовых функций; порт — ~8,3 тыс. строк Rust и 95 тестов. Это примерно четверть поверхности оригинала.
 
 Главное, чего не хватает для поведения «как оригинал»:
 
 1. Контекст первого сообщения: environment, `AGENTS.md`/`CLAUDE.md`, skills — уже есть; MCP-нота ещё нет, статусной строки нет.
 2. Статусная строка после хода (turn, context, tokens, elapsed) — уже есть; cost/cached пока нет.
 3. Провайдеры: Responses, Anthropic, Copilot, Bedrock/Azure/Vertex; у нас только `openai-chat`.
-4. MCP, ACP, skills, пользовательские команды, hooks, trust — нет.
+4. MCP HTTP уже есть (list/tools/call), stdio нет; ACP, hooks и пользовательские команды — нет.
 5. Веб-интерфейс, desktop, workbench (файлы, git, терминалы) — нет.
 6. TUI-команды и клавиши: 21 команда и часть клавиш, включая `Ctrl-Z`, `Esc Esc`, `!`-команды.
 7. Экспорт, статистика, gc, trace, fork, rename, удаление сессий.
@@ -31,9 +31,9 @@
 | Метр, стоимость, лимиты | токены, cached, cost, context window, max_cost | usage, шкала, `--context-window`; без cost/cached/лимитов | частично |
 | Сессии | create/resume/fork/rename/export/rm/stats/gc | create/resume/import/undo | частично |
 | TUI | 20 клавиш, 25 слэш-команд, `!`/`@` | основные клавиши, 4 команды | частично |
-| CLI | 15 подкоманд, `-c`/`--resume`/`--fork`/`--effort` | 6 подкоманд (doctor, models, mcp list, sessions, plan, undo) | частично |
+| CLI | 15 подкоманд, `-c`/`--resume`/`--fork`/`--effort` | 6 подкоманд (doctor, models, mcp, sessions, plan, undo) | частично |
 | Провайдеры и вход | Responses, Chat, Anthropic, Copilot + Bedrock/Azure/Vertex; OAuth/ключи | только Chat + ключ из env | частично |
-| MCP | `freehand mcp`, серверы из конфига, tools/call | нет | нет |
+| MCP | `freehand mcp`, серверы из конфига, tools/call | HTTP list/tools/call, `<mcp>`-нота; stdio нет | частично |
 | ACP | ACP v1 over stdio | нет | нет |
 | Skills, команды, hooks, trust | SKILL.md, `/NAME`, `~/.freehand/commands`, pre/post hooks, trust | skills в контексте, `/trust`; команд и hooks нет | частично |
 | Web, desktop, workbench | HTTP+SSE UI, Electron, файлы/git/PTY | нет | нет |
@@ -51,7 +51,7 @@
 | `models.json`, `default-model.json`, `--api-base`, `--model`, `--api-key-env` | цены, выбор модели в TUI, `models --sync` |
 | `--session` (alias `--resume`), `--no-session` | `-c` (последняя сессия), `--fork`, `--effort`, `-p -` (stdin) |
 | `sessions list/show/import` | `sessions export/rm`, `--all`, `--limit` |
-| `doctor`, `undo`, `models`, `mcp list` | `trace`, `stats`, `gc`, `skills`, `mcp tools/call`, `acp`, `web`, `update` |
+| `doctor`, `undo`, `models`, `mcp list/tools/call` | `trace`, `stats`, `gc`, `skills`, `acp`, `web`, `update` |
 
 ## TUI: клавиши и команды
 
@@ -95,17 +95,18 @@
 | Сессии, атомарная запись, resume, undo, импорт Python-сессии | W2, §13, 8 тестов store |
 | TUI: лента веток, две линии, шкала, снимки 80/120/160, ru/en, ASCII | W3, 42 теста TUI |
 | Поиск `Ctrl-R`/`Ctrl-F`, переходы, редактор, очередь, кэш | W3, живые прогоны |
-| `usage`, шкала, `--context-window`, `/model`, запись токенов | W4-срез, 93 теста |
+| `usage`, шкала, `--context-window`, `/model`, запись токенов | W4-срез, 95 тестов |
 | `<context>`: environment, AGENTS/CLAUDE, skills, `/trust` | живой прогон с mock: `has_context=True`, `has_project=True` |
 | `[harness]` статусная строка после хода | тест parity: `[harness] turn 1`, `turn 2` |
 | retry/backoff на 408/429/5xx | `fh-providers`, тесты `retry_delay_is_bounded`, `retryable_statuses` |
 | изображения: CLI `--image` и TUI `Ctrl-V` | живой запрос: `type=text`, `type=image_url` |
+| MCP HTTP: `tools`/`call` + `<mcp>`-нота | живой `context7`: `resolve-library-id` вернул `/tokio-rs/tokio` |
 
 ## Приоритеты, чтобы догонять
 
 | Приоритет | Работа | Оценка |
 |---|---|---|
-| P0 | MCP-нота, Responses, cost/cached; изображения, retry/backoff, environment/AGENTS/skills и статусная строка уже есть | 1–3 дня |
+| P0 | Responses, cost/cached; MCP-нота, изображения, retry/backoff, environment/AGENTS/skills и статусная строка уже есть | 1–3 дня |
 | P1 | Остальные клавиши и 21 слэш-команда, `!`, `@`, fork/export/stats, `-c` | 5–7 дней |
 | P2 | MCP, ACP, skills, пользовательские команды, hooks, trust | 8–12 дней |
 | P3 | Web (HTTP+SSE), workbench (файлы/git/PTY), desktop | 30–45 дней |

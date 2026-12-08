@@ -15,7 +15,9 @@ use fh_core::{AgentConfig, ImageInput, SeqEvent, ShellExecutor};
 use fh_i18n::{tr, Lang};
 use fh_providers::ChatClient;
 use fh_shell::ShellConfig;
-use fh_store::{SnapshotError, Store, Workspace};
+use fh_store::{McpServer, SnapshotError, Store, Workspace};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Parser, Debug)]
@@ -147,6 +149,22 @@ enum Cmd {
 enum McpCmd {
     /// Список серверов из mcp.json
     List,
+    /// Инструменты сервера; с именем — схема одного инструмента
+    Tools {
+        /// Имя сервера
+        server: String,
+        /// Имя инструмента
+        tool: Option<String>,
+    },
+    /// Вызвать инструмент сервера
+    Call {
+        /// Имя сервера
+        server: String,
+        /// Имя инструмента
+        tool: String,
+        /// JSON-аргументы
+        arguments: Option<String>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -221,6 +239,12 @@ fn main() {
         (Some(Cmd::Mcp { action }), _) => {
             let code = match action {
                 McpCmd::List => mcp_list(lang),
+                McpCmd::Tools { server, tool } => mcp_tools(server, tool.as_deref()),
+                McpCmd::Call {
+                    server,
+                    tool,
+                    arguments,
+                } => mcp_call(server, tool, arguments.as_deref()),
             };
             std::process::exit(code);
         }
@@ -262,6 +286,8 @@ fn print_help(lang: Lang) {
             println!("  plan     Показать волны порта и их статус");
             println!("  models   Модели из models.json/default-model.json");
             println!("  mcp list  MCP-серверы из mcp.json");
+            println!("  mcp tools <сервер> [инструмент]  инструменты и схема");
+            println!("  mcp call <сервер> <инструмент> '<json>'  вызвать инструмент");
             println!("  sessions list            Список сессий");
             println!("  sessions show <id>       Показать сессию и последние сообщения");
             println!("  sessions import <id>     Импортировать копию Python-сессии");
@@ -303,6 +329,8 @@ fn print_help(lang: Lang) {
             println!("  plan     Show the port waves and their status");
             println!("  models   Models from models.json/default-model.json");
             println!("  mcp list  MCP servers from mcp.json");
+            println!("  mcp tools <server> [tool]  tools and schema");
+            println!("  mcp call <server> <tool> '<json>'  call a tool");
             println!("  sessions list            List sessions");
             println!("  sessions show <id>       Show a session and its last messages");
             println!("  sessions import <id>     Import a copy of a Python session");
@@ -363,6 +391,193 @@ fn load_image(path: &Path) -> Result<ImageInput, String> {
         mime: mime.to_string(),
         base64: base64::engine::general_purpose::STANDARD.encode(bytes),
     })
+}
+
+fn expand_env(value: &str) -> String {
+    let marker = format!("{}{}", '$', '{');
+    let mut out = String::new();
+    let mut rest = value;
+    while let Some(start) = rest.find(&marker) {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + marker.len()..];
+        if let Some(end) = after.find('}') {
+            let name = &after[..end];
+            out.push_str(&std::env::var(name).unwrap_or_default());
+            rest = &after[end + 1..];
+        } else {
+            out.push_str(&rest[start..]);
+            return out;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn find_mcp(server: &str) -> Result<McpServer, String> {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let workspace = Workspace::discover(&cwd);
+    workspace
+        .mcp
+        .into_iter()
+        .find(|item| item.name == server)
+        .ok_or_else(|| format!("MCP-сервер не найден: {server}"))
+}
+
+fn parse_mcp_body(text: &str) -> Result<Value, String> {
+    let payload = text
+        .lines()
+        .find_map(|line| line.strip_prefix("data:").map(str::trim))
+        .unwrap_or(text);
+    serde_json::from_str(payload).map_err(|err| format!("MCP JSON: {err}"))
+}
+
+fn mcp_request(server: &McpServer, method: &str, params: Value) -> Result<Value, String> {
+    let url = server
+        .url
+        .as_deref()
+        .ok_or_else(|| "поддерживаются только HTTP MCP-серверы (url)".to_string())?;
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        reqwest::header::ACCEPT,
+        HeaderValue::from_static("application/json, text/event-stream"),
+    );
+    for (key, value) in &server.headers {
+        let name = HeaderName::from_bytes(key.as_bytes())
+            .map_err(|err| format!("MCP header {key}: {err}"))?;
+        let value = HeaderValue::from_str(&expand_env(value))
+            .map_err(|err| format!("MCP header {key}: {err}"))?;
+        headers.insert(name, value);
+    }
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": method,
+        "params": params,
+    });
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|err| err.to_string())?;
+    let response = client
+        .post(url)
+        .headers(headers)
+        .json(&body)
+        .send()
+        .map_err(|err| format!("MCP {method}: {err}"))?;
+    let status = response.status();
+    let text = response.text().map_err(|err| err.to_string())?;
+    if !status.is_success() {
+        return Err(format!("MCP {method}: HTTP {status}: {text}"));
+    }
+    let value = parse_mcp_body(&text)?;
+    if let Some(error) = value.get("error") {
+        return Err(format!("MCP {method}: {error}"));
+    }
+    Ok(value)
+}
+
+fn mcp_initialize(server: &McpServer) -> Result<(), String> {
+    mcp_request(
+        server,
+        "initialize",
+        json!({
+            "protocolVersion": "2024-11-05",
+            "capabilities": {},
+            "clientInfo": { "name": "fh", "version": fh_core::VERSION }
+        }),
+    )?;
+    Ok(())
+}
+
+fn mcp_tools(name: &str, tool: Option<&str>) -> i32 {
+    let server = match find_mcp(name) {
+        Ok(server) => server,
+        Err(err) => {
+            eprintln!("{err}");
+            return 1;
+        }
+    };
+    if let Err(err) = mcp_initialize(&server) {
+        eprintln!("{err}");
+        return 1;
+    }
+    let value = match mcp_request(&server, "tools/list", json!({})) {
+        Ok(value) => value,
+        Err(err) => {
+            eprintln!("{err}");
+            return 1;
+        }
+    };
+    let tools = value["result"]["tools"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    if let Some(tool) = tool {
+        match tools.iter().find(|item| item["name"] == tool) {
+            Some(item) => println!("{}", serde_json::to_string_pretty(item).unwrap_or_default()),
+            None => {
+                eprintln!("инструмент не найден: {tool}");
+                return 1;
+            }
+        }
+        return 0;
+    }
+    for item in tools {
+        let name = item["name"].as_str().unwrap_or("?");
+        let description = item["description"].as_str().unwrap_or("");
+        println!("{name}  {description}");
+    }
+    0
+}
+
+fn mcp_call(name: &str, tool: &str, arguments: Option<&str>) -> i32 {
+    let server = match find_mcp(name) {
+        Ok(server) => server,
+        Err(err) => {
+            eprintln!("{err}");
+            return 1;
+        }
+    };
+    let arguments: Value = match arguments {
+        Some(text) => match serde_json::from_str(text) {
+            Ok(value) => value,
+            Err(err) => {
+                eprintln!("аргументы не JSON: {err}");
+                return 1;
+            }
+        },
+        None => json!({}),
+    };
+    if let Err(err) = mcp_initialize(&server) {
+        eprintln!("{err}");
+        return 1;
+    }
+    let value = match mcp_request(
+        &server,
+        "tools/call",
+        json!({ "name": tool, "arguments": arguments }),
+    ) {
+        Ok(value) => value,
+        Err(err) => {
+            eprintln!("{err}");
+            return 1;
+        }
+    };
+    if let Some(content) = value["result"]["content"].as_array() {
+        for item in content {
+            if let Some(text) = item["text"].as_str() {
+                println!("{text}");
+            } else {
+                println!("{}", serde_json::to_string_pretty(item).unwrap_or_default());
+            }
+        }
+    } else {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&value["result"]).unwrap_or_default()
+        );
+    }
+    0
 }
 
 fn models_cmd(lang: Lang) -> i32 {
@@ -714,10 +929,16 @@ async fn run_task_async(cli: &Cli, lang: Lang, task: &str) -> i32 {
     let client = ChatClient::new(api_base, model, api_key);
     let executor = ShellExecutor::new(shell_cfg);
     let config = fh_store::Config::load();
+    let mcp_names: Vec<String> = workspace
+        .mcp
+        .iter()
+        .map(|server| server.name.clone())
+        .collect();
     let context = fh_core::context_block(
         &workdir,
         &fh_store::home(),
         config.trust == fh_store::Trust::Always,
+        &mcp_names,
     );
     let images = match cli.image.iter().map(|path| load_image(path)).collect() {
         Ok(images) => images,
@@ -1056,4 +1277,16 @@ fn clip(text: &str, limit: usize) -> String {
         out.push('…');
     }
     out
+}
+
+#[cfg(test)]
+mod mcp_tests {
+    use super::*;
+
+    #[test]
+    fn parses_sse_payload() {
+        let body = "event: message\ndata: {\"result\":{\"tools\":[]}}\n\n";
+        let value = parse_mcp_body(body).expect("json");
+        assert_eq!(value["result"]["tools"], json!([]));
+    }
 }

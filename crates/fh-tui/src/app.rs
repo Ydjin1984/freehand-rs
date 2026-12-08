@@ -710,10 +710,17 @@ fn start_turn(
         PathBuf::from(&options.session.info().cwd)
     };
     let usage_tx = tx.clone();
+    let workspace = fh_store::Workspace::discover(&workdir);
+    let mcp_names: Vec<String> = workspace
+        .mcp
+        .iter()
+        .map(|server| server.name.clone())
+        .collect();
     let context = fh_core::context_block(
         &workdir,
         &fh_store::home(),
         app.trust == fh_store::Trust::Always,
+        &mcp_names,
     );
     let images = std::mem::take(&mut app.images);
     let cfg = AgentConfig {

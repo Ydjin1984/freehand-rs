@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const MAX_FILE_CHARS: usize = 40_000;
 
 /// Собрать `<context>` для первого сообщения сессии.
-pub fn context_block(cwd: &Path, home: &Path, include_project: bool) -> String {
+pub fn context_block(cwd: &Path, home: &Path, include_project: bool, mcp: &[String]) -> String {
     let mut parts = vec![format!(
         "<environment>\n{}\n</environment>",
         environment(cwd)
@@ -19,6 +19,16 @@ pub fn context_block(cwd: &Path, home: &Path, include_project: bool) -> String {
         for (path, text) in project_instructions(cwd) {
             parts.push(tagged("project_instructions", &path, &text));
         }
+    }
+    if !mcp.is_empty() {
+        let rows = mcp
+            .iter()
+            .map(|name| format!("- {name}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        parts.push(format!(
+            "<mcp>\nMCP servers are configured. List tools: fh mcp tools <server>. Call: fh mcp call <server> <tool> '<json>'.\n{rows}\n</mcp>"
+        ));
     }
     let skills = skills(cwd, home, include_project);
     if !skills.is_empty() {
@@ -215,7 +225,7 @@ mod tests {
     fn includes_environment_and_user_instructions() {
         let dir = temp("user");
         std::fs::write(dir.join("AGENTS.md"), "всегда проверяй тесты").expect("write");
-        let block = context_block(&dir, &dir, false);
+        let block = context_block(&dir, &dir, false, &[]);
         assert!(block.contains("<environment>"));
         assert!(block.contains(&dir.display().to_string()));
         assert!(block.contains("<user_instructions"));
@@ -228,8 +238,8 @@ mod tests {
         let project = temp("project");
         let home = temp("project-home");
         std::fs::write(project.join("AGENTS.md"), "правила проекта").expect("write");
-        assert!(context_block(&project, &home, true).contains("правила проекта"));
-        assert!(!context_block(&project, &home, false).contains("правила проекта"));
+        assert!(context_block(&project, &home, true, &[]).contains("правила проекта"));
+        assert!(!context_block(&project, &home, false, &[]).contains("правила проекта"));
         let _ = std::fs::remove_dir_all(&project);
         let _ = std::fs::remove_dir_all(&home);
     }
@@ -244,9 +254,19 @@ mod tests {
             "---\nname: release\ndescription: Cut a release\n---\nbody",
         )
         .expect("write");
-        let block = context_block(&dir, &dir, false);
+        let block = context_block(&dir, &dir, false, &[]);
         assert!(block.contains("<skills>"));
         assert!(block.contains("release: Cut a release"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mcp_note_lists_servers() {
+        let dir = temp("mcp-note");
+        let block = context_block(&dir, &dir, false, &["context7".to_string()]);
+        assert!(block.contains("<mcp>"));
+        assert!(block.contains("context7"));
+        assert!(block.contains("fh mcp tools"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
