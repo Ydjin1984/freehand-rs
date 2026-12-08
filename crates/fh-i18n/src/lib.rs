@@ -469,6 +469,11 @@ pub const CATALOG: &[Entry] = &[
         en: "Not implemented yet",
     },
     Entry {
+        key: "tui.ctrl_c",
+        ru: "Ещё раз Ctrl-C — выход",
+        en: "Press Ctrl-C again to quit",
+    },
+    Entry {
         key: "tui.status",
         ru: "Состояние",
         en: "Status",

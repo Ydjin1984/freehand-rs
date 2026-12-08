@@ -158,7 +158,11 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
                             Action::None => {}
                         }
                     }
-                    Some(Ok(TermEvent::Paste(text))) => app.input.insert_str(&text),
+                    Some(Ok(TermEvent::Paste(text))) => {
+                        let lines = text.split('\n').count();
+                        app.input.insert_str(&text);
+                        app.pasted_lines = (lines > 2).then_some(lines);
+                    }
                     Some(Ok(TermEvent::Mouse(mouse))) => handle_mouse(&mut app, mouse),
                     Some(Ok(_)) => {}
                     Some(Err(err)) => {
@@ -303,7 +307,25 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
                         .len();
                     if count > 0 {
                         menu.index = menu.index.saturating_sub(1);
+                        menu.ensure_visible(14);
                     }
+                }
+                return Action::None;
+            }
+            KeyCode::PageUp => {
+                if let Some(menu) = &mut app.menu {
+                    menu.index = menu.index.saturating_sub(10);
+                    menu.ensure_visible(14);
+                }
+                return Action::None;
+            }
+            KeyCode::PageDown => {
+                if let Some(menu) = &mut app.menu {
+                    let count = menu
+                        .filtered(app.input.text().trim_start_matches('/'))
+                        .len();
+                    menu.index = (menu.index + 10).min(count.saturating_sub(1));
+                    menu.ensure_visible(14);
                 }
                 return Action::None;
             }
@@ -314,6 +336,7 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
                         .len();
                     if count > 0 {
                         menu.index = (menu.index + 1).min(count - 1);
+                        menu.ensure_visible(14);
                     }
                 }
                 return Action::None;
@@ -349,6 +372,8 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
                         .filtered(app.input.text().trim_start_matches('/'))
                         .len();
                     menu.index = menu.index.min(count.saturating_sub(1));
+                    menu.offset = menu.offset.min(menu.index);
+                    menu.ensure_visible(14);
                 }
                 return Action::None;
             }
@@ -364,6 +389,8 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
                         .filtered(app.input.text().trim_start_matches('/'))
                         .len();
                     menu.index = menu.index.min(count.saturating_sub(1));
+                    menu.offset = 0;
+                    menu.ensure_visible(14);
                 }
                 return Action::None;
             }
@@ -405,13 +432,7 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
     }
     match key.code {
         // Некоторые терминалы (и ConPTY) отдают управляющие байты как символы.
-        KeyCode::Char('\u{3}') => {
-            if app.running {
-                Action::Cancel
-            } else {
-                Action::Quit
-            }
-        }
+        KeyCode::Char('\u{3}') => ctrl_c(app),
         KeyCode::Char('\u{4}') => Action::Quit,
         KeyCode::Char('\u{c}') => Action::Redraw,
         KeyCode::Char('\u{f}') => {
@@ -434,16 +455,14 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
             app.input.backspace();
             Action::None
         }
-        KeyCode::Char('c') if ctrl => {
-            if app.running {
-                Action::Cancel
-            } else {
-                Action::Quit
-            }
-        }
+        KeyCode::Char('c') if ctrl => ctrl_c(app),
         KeyCode::Char('d') if ctrl => Action::Quit,
         KeyCode::Char('l') if ctrl => Action::Redraw,
         KeyCode::Char('v') if ctrl || alt => {
+            paste_image(app);
+            Action::None
+        }
+        KeyCode::Insert if ctrl || shift => {
             paste_image(app);
             Action::None
         }
@@ -463,6 +482,7 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
         }
         KeyCode::Enter if shift || alt => {
             app.input.push('\n');
+            app.pasted_lines = None;
             Action::None
         }
         KeyCode::Enter => {
@@ -520,6 +540,7 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
         }
         KeyCode::Backspace => {
             app.input.backspace();
+            app.pasted_lines = None;
             Action::None
         }
         KeyCode::Delete => {
@@ -570,6 +591,7 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
         }
         KeyCode::Char(ch) if !ctrl && !alt => {
             app.input.push(ch);
+            app.pasted_lines = None;
             Action::None
         }
         _ => Action::None,
@@ -639,6 +661,24 @@ fn open_path(path: &PathBuf) {
     #[cfg(not(windows))]
     {
         let _ = std::process::Command::new("xdg-open").arg(path).status();
+    }
+}
+
+fn ctrl_c(app: &mut App) -> Action {
+    let now = std::time::Instant::now();
+    let again = app
+        .last_ctrl_c
+        .map(|last| now.duration_since(last) < Duration::from_secs(1))
+        .unwrap_or(false);
+    app.last_ctrl_c = Some(now);
+    if again {
+        return Action::Quit;
+    }
+    app.note = Some(tr(app.lang, "tui.ctrl_c").to_string());
+    if app.running {
+        Action::Cancel
+    } else {
+        Action::None
     }
 }
 
@@ -827,7 +867,9 @@ fn paste_image(app: &mut App) {
     let code = status.ok().and_then(|status| status.code());
     if code == Some(2) {
         if let Ok(text) = std::fs::read_to_string(&text_file) {
+            let lines = text.split('\n').count();
             app.input.insert_str(&text);
+            app.pasted_lines = (lines > 2).then_some(lines);
         }
         let _ = std::fs::remove_file(&text_file);
         return;
@@ -1071,12 +1113,23 @@ mod tests {
         );
         assert_eq!(
             handle_key(&mut app, key(KeyCode::Char('\u{3}'), KeyModifiers::NONE)),
+            Action::None
+        );
+        assert!(app.note.as_deref().unwrap_or_default().contains("Ctrl-C"));
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Char('\u{3}'), KeyModifiers::NONE)),
             Action::Quit
         );
+
+        let mut app = App::new(Lang::Ru, "m", "c");
         app.running = true;
         assert_eq!(
             handle_key(&mut app, key(KeyCode::Char('\u{3}'), KeyModifiers::NONE)),
             Action::Cancel
+        );
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Char('\u{3}'), KeyModifiers::NONE)),
+            Action::Quit
         );
     }
 

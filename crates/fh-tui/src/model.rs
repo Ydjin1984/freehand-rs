@@ -294,12 +294,28 @@ pub struct Menu {
     pub items: Vec<MenuItem>,
     /// Выбранный пункт.
     pub index: usize,
+    /// Первый видимый пункт.
+    pub offset: usize,
 }
 
 impl Menu {
     /// Новое меню.
     pub fn new(items: Vec<MenuItem>) -> Self {
-        Self { items, index: 0 }
+        Self {
+            items,
+            index: 0,
+            offset: 0,
+        }
+    }
+
+    /// Держать выбранный пункт в окне из visible строк.
+    pub fn ensure_visible(&mut self, visible: usize) {
+        if self.index < self.offset {
+            self.offset = self.index;
+        }
+        if self.index >= self.offset + visible {
+            self.offset = self.index + 1 - visible;
+        }
     }
 
     /// Отфильтрованные пункты.
@@ -361,6 +377,10 @@ pub struct App {
     pub last_answer: Option<String>,
     /// Начало сеанса (для анимации модели).
     pub started: Instant,
+    /// Последний Ctrl-C.
+    pub last_ctrl_c: Option<Instant>,
+    /// Сколько строк было вставлено (сворачиваем только вставку).
+    pub pasted_lines: Option<usize>,
     /// История отправленного.
     pub history: Vec<String>,
     /// Позиция в истории.
@@ -411,6 +431,8 @@ impl App {
             mcp: Vec::new(),
             last_answer: None,
             started: Instant::now(),
+            last_ctrl_c: None,
+            pasted_lines: None,
             history: Vec::new(),
             history_at: None,
             last_turns: 0,
@@ -440,6 +462,7 @@ impl App {
         self.turn_output = 0;
         self.images.clear();
         self.menu = None;
+        self.pasted_lines = None;
         for branch in &mut self.branches {
             branch.done = true;
             branch.revision = branch.revision.wrapping_add(1);

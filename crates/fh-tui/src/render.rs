@@ -30,7 +30,7 @@ pub fn render_at(frame: &mut Frame, app: &mut App, theme: Theme, now: Instant) {
     let input_height = if app.search.is_some() || app.find.is_some() {
         2
     } else {
-        (display_input(app).lines().count() as u16).clamp(1, 5)
+        (display_input(app).split('\n').count() as u16).clamp(1, 4)
     };
     let layout = Layout::vertical([
         Constraint::Length(1),
@@ -97,8 +97,9 @@ pub fn render_at(frame: &mut Frame, app: &mut App, theme: Theme, now: Instant) {
         };
         frame.render_widget(Clear, popup);
         let mut lines = Vec::new();
-        for (index, item) in items.iter().take(14).enumerate() {
-            let style = if index == menu.index {
+        for (index, item) in items.iter().skip(menu.offset).take(14).enumerate() {
+            let absolute = menu.offset + index;
+            let style = if absolute == menu.index {
                 extra(theme, Color::Yellow).add_modifier(Modifier::BOLD)
             } else {
                 Style::new()
@@ -108,9 +109,13 @@ pub fn render_at(frame: &mut Frame, app: &mut App, theme: Theme, now: Instant) {
                 Span::styled(item.description.clone(), dim(theme)),
             ]));
         }
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .title(tr(app.lang, "tui.menu.title"));
+        let title = format!(
+            "{}  {}/{}",
+            tr(app.lang, "tui.menu.title"),
+            menu.index + 1,
+            items.len()
+        );
+        let block = Block::default().borders(Borders::ALL).title(title);
         frame.render_widget(Paragraph::new(lines).block(block), popup);
     }
 }
@@ -813,8 +818,7 @@ fn input_lines(app: &App, theme: Theme, width: usize, height: usize) -> Vec<Line
 
 fn display_input(app: &App) -> String {
     let text = app.input.text();
-    let lines = text.lines().count();
-    if lines > 2 {
+    if let Some(lines) = app.pasted_lines {
         let suffix = if app.lang == Lang::Ru {
             plural_ru(lines as i64, "строка", "строки", "строк")
         } else {
@@ -822,18 +826,22 @@ fn display_input(app: &App) -> String {
         };
         return format!("[вставлено {lines} {suffix}]");
     }
-    let mut out = Vec::new();
-    for token in shell_tokens(&text) {
-        let raw = token.trim_matches('"').trim_matches('\'');
-        if path_like(raw) {
-            if let Some(name) = Path::new(raw).file_name() {
-                out.push(name.to_string_lossy().to_string());
-                continue;
+    let mut out_lines = Vec::new();
+    for line in text.split('\n') {
+        let mut out = Vec::new();
+        for token in shell_tokens(line) {
+            let raw = token.trim_matches('"').trim_matches('\'');
+            if path_like(raw) {
+                if let Some(name) = Path::new(raw).file_name() {
+                    out.push(name.to_string_lossy().to_string());
+                    continue;
+                }
             }
+            out.push(token);
         }
-        out.push(token);
+        out_lines.push(out.join(" "));
     }
-    out.join(" ")
+    out_lines.join("\n")
 }
 
 fn shell_tokens(text: &str) -> Vec<String> {

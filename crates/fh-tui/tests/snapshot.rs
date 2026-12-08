@@ -404,9 +404,17 @@ fn input_paths_and_paste_are_collapsed() {
 
     let mut app = App::new(Lang::Ru, "model", "D:\\work");
     app.input.set("первая\nвторая\nтретья");
+    app.pasted_lines = Some(3);
     check(
         "input_paste",
         &render_text(&mut app, 100, 10, Theme::default()),
+    );
+
+    let mut app = App::new(Lang::Ru, "model", "D:\\work");
+    app.input.set("первая\nвторая\nтретья\nчетвёртая");
+    check(
+        "input_multiline",
+        &render_text(&mut app, 100, 12, Theme::default()),
     );
 }
 
