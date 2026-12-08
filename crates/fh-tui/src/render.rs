@@ -119,6 +119,35 @@ pub fn render_at(frame: &mut Frame, app: &mut App, theme: Theme, now: Instant) {
         frame.render_widget(Paragraph::new(lines).block(block), popup);
     }
 
+    if let Some(model_menu) = &app.model_menu {
+        let height = (model_menu.items.len() as u16 + 2).min(16);
+        let popup = centered_rect(60, 0, area);
+        let popup = Rect {
+            x: popup.x,
+            y: area.height.saturating_sub(height + 4),
+            width: popup.width,
+            height,
+        };
+        frame.render_widget(Clear, popup);
+        let mut lines = Vec::new();
+        for (index, item) in model_menu.items.iter().take(14).enumerate() {
+            let style = if index == model_menu.index {
+                extra(theme, Color::Yellow).add_modifier(Modifier::BOLD)
+            } else {
+                Style::new()
+            };
+            lines.push(Line::from(Span::styled(item.clone(), style)));
+        }
+        let title = format!(
+            "{}  {}/{}",
+            tr(app.lang, "tui.models.title"),
+            model_menu.index + 1,
+            model_menu.items.len()
+        );
+        let block = Block::default().borders(Borders::ALL).title(title);
+        frame.render_widget(Paragraph::new(lines).block(block), popup);
+    }
+
     if let Some(file_menu) = &app.file_menu {
         let query = app
             .input

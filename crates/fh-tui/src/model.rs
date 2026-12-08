@@ -291,6 +291,22 @@ pub struct MenuItem {
     pub description: String,
 }
 
+/// Меню моделей по Alt-P.
+#[derive(Debug)]
+pub struct ModelMenu {
+    /// Идентификаторы моделей.
+    pub items: Vec<String>,
+    /// Выбранный пункт.
+    pub index: usize,
+}
+
+impl ModelMenu {
+    /// Новое меню.
+    pub fn new(items: Vec<String>) -> Self {
+        Self { items, index: 0 }
+    }
+}
+
 /// Меню файлов по `@`.
 #[derive(Debug)]
 pub struct FileMenu {
@@ -401,6 +417,12 @@ pub struct App {
     pub menu: Option<Menu>,
     /// Меню файлов по `@`.
     pub file_menu: Option<FileMenu>,
+    /// Меню моделей по Alt-P.
+    pub model_menu: Option<ModelMenu>,
+    /// Доступные модели.
+    pub models: Vec<String>,
+    /// Последний Ctrl-X.
+    pub last_ctrl_x: Option<Instant>,
     /// Последний Esc для двойного нажатия.
     pub last_esc: Option<Instant>,
     /// Видимые строки ленты (для кликов по файлам).
@@ -485,6 +507,9 @@ impl App {
             images: Vec::new(),
             menu: None,
             file_menu: None,
+            model_menu: None,
+            models: Vec::new(),
+            last_ctrl_x: None,
             last_esc: None,
             last_visible: Vec::new(),
             feed_y: 0,

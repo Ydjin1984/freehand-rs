@@ -56,12 +56,10 @@
 ## TUI: клавиши и команды
 
 Клавиши оригинала: Enter, ↑/↓, Ctrl-R, Ctrl-F, Alt-↑/↓ (Ctrl-↑/↓), End, Alt-P, Ctrl-L, Alt+Enter/Ctrl-J, Ctrl-G/Ctrl-X Ctrl-E, Ctrl-Z, Esc/Ctrl-C, Esc Esc, Ctrl-V, Ctrl-O, PgUp/PgDn, Ctrl-D, `?`.
-У нас есть большинство базовых, но нет:
+Все клавиши оригинала покрыты; на Windows `Ctrl-Z` (suspend) показывает явную подсказку:
 
 | Нет | Что делает в оригинале |
 |---|---|
-| `Ctrl-X Ctrl-E` | второй вход в редактор |
-| `Alt-P` как picker | у нас только подстановка `/model ` |
 
 Команды: у оригинала 25 (`/model`, `/effort`, `/thinking`, `/theme`, `/resume`, `/init`, `/review`, `/context`, `/skills`, `/diff`, `/undo`, `/copy`, `/fork`, `/vim`, `/mouse`, `/export`, `/status`, `/usage`, `/new`, `/rename`, `/mcp`, `/login`, `/logout`, `/help`, `/quit`).
 У нас 28: все 25 команд оригинала плюс `/trust`, `/elevate`, `/exit` (итого 28 записей). `@`-файлы, `!`/`!!` и `Esc Esc` уже есть; нет автодополнения слэш-команд и пользовательских команд.

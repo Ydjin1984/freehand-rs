@@ -19,7 +19,7 @@ use futures_util::StreamExt;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::model::{App, FileMenu, Menu, MenuItem, Theme};
+use crate::model::{App, FileMenu, Menu, MenuItem, ModelMenu, Theme};
 use crate::render::render;
 
 /// Настройки запуска TUI.
@@ -95,10 +95,16 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
     app.context_window = options.context_window.filter(|window| *window > 0);
     app.session_dir = options.session.dir().to_path_buf();
     app.trust = config.trust;
-    app.mcp = fh_store::Workspace::discover(&cwd)
+    let workspace = fh_store::Workspace::discover(&cwd);
+    app.mcp = workspace
         .mcp
+        .iter()
+        .map(|server| server.name.clone())
+        .collect();
+    app.models = workspace
+        .enabled()
         .into_iter()
-        .map(|server| server.name)
+        .map(|(_, _, model)| model.id.clone())
         .collect();
     app.skills = fh_core::skill_list(
         &cwd,
@@ -507,6 +513,36 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
             _ => return Action::None,
         }
     }
+    if app.model_menu.is_some() {
+        match key.code {
+            KeyCode::Esc => {
+                app.model_menu = None;
+                return Action::None;
+            }
+            KeyCode::Up => {
+                if let Some(menu) = &mut app.model_menu {
+                    menu.index = menu.index.saturating_sub(1);
+                }
+                return Action::None;
+            }
+            KeyCode::Down => {
+                if let Some(menu) = &mut app.model_menu {
+                    menu.index = (menu.index + 1).min(menu.items.len().saturating_sub(1));
+                }
+                return Action::None;
+            }
+            KeyCode::Enter => {
+                if let Some(menu) = app.model_menu.take() {
+                    if let Some(model) = menu.items.get(menu.index) {
+                        app.model = model.clone();
+                        app.note = Some(format!("Модель: {model}"));
+                    }
+                }
+                return Action::None;
+            }
+            _ => return Action::None,
+        }
+    }
     if app.file_menu.is_some() {
         match key.code {
             KeyCode::Esc => {
@@ -687,6 +723,22 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
         }
         KeyCode::Char('g') if ctrl => Action::Editor,
         KeyCode::Char('\u{7}') => Action::Editor,
+        KeyCode::Char('x') if ctrl => {
+            app.last_ctrl_x = Some(Instant::now());
+            Action::None
+        }
+        KeyCode::Char('e') if ctrl => {
+            let around = app
+                .last_ctrl_x
+                .map(|last| Instant::now().duration_since(last) < Duration::from_secs(1))
+                .unwrap_or(false);
+            if around {
+                Action::Editor
+            } else {
+                app.note = Some("Ctrl-X Ctrl-E: нажмите подряд".to_string());
+                Action::None
+            }
+        }
         KeyCode::Char('o') if ctrl => {
             app.toggle_expand();
             Action::None
@@ -818,8 +870,12 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
             Action::None
         }
         KeyCode::Char('p') if alt => {
-            app.input.set("/model ");
-            app.note = Some(tr(app.lang, "tui.model.usage").to_string());
+            if app.models.is_empty() {
+                app.input.set("/model ");
+                app.note = Some(tr(app.lang, "tui.model.usage").to_string());
+            } else {
+                app.model_menu = Some(ModelMenu::new(app.models.clone()));
+            }
             Action::None
         }
         KeyCode::Char('@')
