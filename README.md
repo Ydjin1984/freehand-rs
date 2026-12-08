@@ -7,16 +7,18 @@
 **Оригинал:** [microsoft/FreeHand](https://github.com/microsoft/FreeHand) — Python-версия, MIT, Microsoft Research (AgentOpt series).
 **Карта проекта:** [PROJECT_MAP.md](PROJECT_MAP.md) — с чего начинать любую задачу.
 **План порта:** [PLAN.md](PLAN.md) — контракты, волны, сроки, критерии готовности.
-**Макет TUI:** [docs/tui-reference.md](docs/tui-reference.md) — эталон интерфейса терминала (W3).
+**Макет TUI:** [docs/tui-reference.md](docs/tui-reference.md) — единственный эталон интерфейса терминала (W3).
 **Правила для агентов:** [AGENTS.md](AGENTS.md).
 
 ## Статус
 
-**W0 закрыт:** workspace, локализация (ru/en), CLI `fh doctor` / `fh plan`, CI на Windows, MSRV 1.85. Ядро агента ещё не перенесено — это W1. Контракты, сроки и приёмочный сценарий — в [PLAN.md](PLAN.md).
+**W0 закрыт.** Workspace `fh-core` / `fh-i18n` / `fh-cli`, локализация (ru/en), CLI `fh doctor` и `fh plan`, CI на Windows: stable и MSRV 1.85 — оба джоба зелёные. Агентный цикл ещё не перенесён — это W1.
+
+Релизного ZIP пока нет: он появится по итогам M1. Проверка ZIP будет раздельной — `fh --version` без PowerShell 7, затем `fh -p` с установленным PowerShell 7 и доступным провайдером.
 
 ```mermaid
 flowchart LR
-  A["W0 каркас"] --> B["W1 ядро агента"]
+  A["W0 каркас · готово"] --> B["W1 ядро агента"]
   B --> C["W2 сессии и снапшоты"]
   C --> D["W3 TUI"]
   C --> E["W4 провайдеры"]
@@ -30,29 +32,41 @@ flowchart LR
 | Волна | Что даёт | Статус |
 |---|---|---|
 | W0 | workspace, `fh-i18n`, CLI, CI, MSRV | готово |
-| W1 | агентный цикл + `openai-chat` + `pwsh`-инструмент | не начато |
-| W2–W5 | сессии, undo, TUI, провайдеры, MCP/ACP | не начато |
+| W1 | агентный цикл, `openai-chat`, инструмент `shell` на `pwsh`, `-p`/`--json` | не начато |
+| W2 | сессии, undo, импорт Python-сессии | не начато |
+| W3–W5 | TUI, провайдеры, MCP/ACP | не начато |
 | W6–W9 | web, workbench, desktop, установщик | не начато |
+
+## Требования
+
+| Что | Зачем | Обязательно |
+|---|---|---|
+| Windows 10/11 x64 | целевая платформа | да |
+| Rust 1.85+ | только для сборки из исходников | для сборки |
+| PowerShell 7 (`pwsh`) | исполнение команд модели (W1) | **да, для исполнения** |
+| Доступ к провайдеру | OpenAI Chat-совместимый endpoint или `OPENAI_CHAT_API_BASE` | да |
+
+Без PowerShell 7 справка и версия работают, а исполнение команд — нет: `fh doctor` покажет `[-] PowerShell 7`. Windows PowerShell 5.1 поддержан не будет до отдельной задачи после W1.
 
 ## Сборка
 
-Нужен Rust 1.85+ (проверено в CI на 1.85 и локально на 1.98) и Windows 10/11.
-
 ```powershell
 cargo build --release
-cargo run -- doctor
-cargo run -- --help
+.\target\release\fh.exe --version
+.\target\release\fh.exe doctor
 ```
 
-Бинарь: `target\release\fh.exe`.
+Бинарь: `target\release\fh.exe`. Если `fh.exe` не в `PATH`, запускайте его из корня репозитория как `.\target\release\fh.exe` или добавьте `target\release` в `PATH`.
 
-## Использование (каркас)
+## Использование
 
 ```powershell
-fh --version          # версия и языки
-fh doctor             # проверка окружения: pwsh, каталог данных, кодировка
-fh plan               # краткий статус волн
+.\target\release\fh.exe --version   # версия и языки
+.\target\release\fh.exe doctor      # окружение: pwsh, каталог данных, кодировка
+.\target\release\fh.exe plan        # статус волн
 ```
+
+Язык интерфейса — русский по умолчанию; переключение: `--lang en` или `FREEHAND_LANG=en`.
 
 ## Лицензия
 
