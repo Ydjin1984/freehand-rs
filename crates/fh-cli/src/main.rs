@@ -126,6 +126,19 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Сохранить API-ключ провайдера в ~/.freehand-rs/auth.json
+    Login {
+        /// Идентификатор провайдера из models.json
+        provider: String,
+        /// API-ключ
+        #[arg(long)]
+        api_key: String,
+    },
+    /// Удалить сохранённый API-ключ
+    Logout {
+        /// Идентификатор провайдера
+        provider: String,
+    },
     /// Живая проверка провайдера крошечным запросом
     Check,
     /// Показать запросы и ответы сессии
@@ -281,6 +294,10 @@ fn main() {
         (Some(Cmd::Status), _) => status_command(lang, &cli),
         (Some(Cmd::Skills), _) => skills_command(lang, &cli),
         (Some(Cmd::Stats { json }), _) => stats_command(*json),
+        (Some(Cmd::Login { provider, api_key }), _) => {
+            std::process::exit(login_command(provider, api_key))
+        }
+        (Some(Cmd::Logout { provider }), _) => std::process::exit(logout_command(provider)),
         (Some(Cmd::Check), _) => std::process::exit(check_command(lang, &cli)),
         (Some(Cmd::Trace { id, json }), _) => {
             std::process::exit(trace_command(lang, id.as_deref(), *json))
@@ -339,6 +356,8 @@ fn print_help(lang: Lang) {
                 "  status   Состояние: модель, провайдер, каталог, доверие, MCP
   skills   Skills, которые видит модель
   stats [--json]  Расход токенов по сессиям
+  login <provider> --api-key KEY  Сохранить ключ
+  logout <provider>  Удалить ключ
   check    Живая проверка провайдера
   trace [id] [--json]  Запросы и ответы сессии
   gc [--dry-run]  Очистить старые временные файлы
@@ -394,6 +413,8 @@ fn print_help(lang: Lang) {
                 "  status   Model, provider, folder, trust, MCP
   skills   Skills the model sees here
   stats [--json]  Token use per session
+  login <provider> --api-key KEY  Save an API key
+  logout <provider>  Remove a key
   check    Live provider check
   trace [id] [--json]  Session requests and replies
   gc [--dry-run]  Clean old temporary files
@@ -1517,6 +1538,36 @@ fn clip(text: &str, limit: usize) -> String {
     out
 }
 
+fn login_command(provider: &str, api_key: &str) -> i32 {
+    if api_key.trim().is_empty() {
+        eprintln!("Пустой API-ключ");
+        return 2;
+    }
+    match fh_store::AuthStore::new().set(provider, api_key.trim()) {
+        Ok(()) => {
+            println!("Ключ сохранён: {provider}");
+            0
+        }
+        Err(err) => {
+            eprintln!("Не удалось сохранить ключ: {err}");
+            2
+        }
+    }
+}
+
+fn logout_command(provider: &str) -> i32 {
+    match fh_store::AuthStore::new().remove(provider) {
+        Ok(()) => {
+            println!("Ключ удалён: {provider}");
+            0
+        }
+        Err(err) => {
+            eprintln!("Не удалось удалить ключ: {err}");
+            2
+        }
+    }
+}
+
 fn check_command(lang: Lang, cli: &Cli) -> i32 {
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1730,6 +1781,15 @@ fn status_command(lang: Lang, cli: &Cli) {
     println!("cwd: {}", cwd.display());
     println!("trust: {trust}");
     println!("mcp: {} servers", workspace.mcp.len());
+    let auth = fh_store::AuthStore::new().providers();
+    println!(
+        "auth: {}",
+        if auth.is_empty() {
+            "—".to_string()
+        } else {
+            auth.join(", ")
+        }
+    );
     if let Some(resolved) = resolved {
         println!("provider: {}", resolved.provider);
         println!("model: {}", resolved.model);

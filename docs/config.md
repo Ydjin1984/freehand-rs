@@ -73,6 +73,10 @@ fh mcp list      # список MCP-серверов из mcp.json
 
 `settings.json` с `enabledModels` фильтрует `fh models`; шаблоны вида `davinchi/*` понимают суффикс `*`.
 
+## Ключи
+
+`fh login <provider> --api-key KEY` сохраняет ключ в `~/.freehand-rs/auth.json`; `fh logout <provider>` удаляет. Ключ из env/`models.json` имеет приоритет.
+
 ## Секреты
 
 `models.json`, `default-model.json`, `model-config.json`, `settings.json` и `mcp.json` добавлены в `.gitignore`. Ключи остаются на машине. Если файл случайно попал в git — удали его из индекса и перевыпусти ключ; история git его уже содержит.

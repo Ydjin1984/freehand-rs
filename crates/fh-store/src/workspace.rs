@@ -297,6 +297,11 @@ impl Workspace {
         let key = key_env
             .and_then(|name| std::env::var(name).ok())
             .filter(|key| !key.trim().is_empty())
+            .or_else(|| {
+                provider_id
+                    .as_deref()
+                    .and_then(|id| crate::AuthStore::new().get(id))
+            })
             .or_else(|| default.and_then(|d| d.api_key.clone()))
             .or_else(|| provider.as_ref().and_then(|p| p.api_key.clone()));
 
