@@ -117,6 +117,14 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
                             Action::Redraw => {
                                 let _ = terminal.clear();
                             }
+                            Action::Editor => {
+                                ratatui::restore();
+                                if let Err(err) = edit_message(&mut app) {
+                                    app.note = Some(err);
+                                }
+                                terminal = ratatui::init();
+                                let _ = terminal.clear();
+                            }
                             Action::None => {}
                         }
                     }
@@ -192,6 +200,7 @@ enum Action {
     Queue,
     Cancel,
     Redraw,
+    Editor,
 }
 
 fn handle_key(app: &mut App, key: KeyEvent) -> Action {
@@ -306,6 +315,8 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
         }
         KeyCode::Char('d') if ctrl => Action::Quit,
         KeyCode::Char('l') if ctrl => Action::Redraw,
+        KeyCode::Char('g') if ctrl => Action::Editor,
+        KeyCode::Char('\u{7}') => Action::Editor,
         KeyCode::Char('o') if ctrl => {
             app.toggle_expand();
             Action::None
@@ -327,7 +338,7 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
                     Action::Queue
                 }
             } else {
-                Action::Submit
+                slash_command(app)
             }
         }
         KeyCode::Esc => {
@@ -417,6 +428,88 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
         }
         _ => Action::None,
     }
+}
+
+fn slash_command(app: &mut App) -> Action {
+    let text = app.input.text();
+    let trimmed = text.trim();
+    let Some(command) = trimmed.strip_prefix('/') else {
+        return Action::Submit;
+    };
+    app.input.clear();
+    match command.trim() {
+        "quit" | "exit" => Action::Quit,
+        "help" => {
+            app.show_help = true;
+            Action::None
+        }
+        other => {
+            app.note = Some(format!(
+                "{}: /{}",
+                tr(app.lang, "tui.command.unknown"),
+                other
+            ));
+            Action::None
+        }
+    }
+}
+
+fn editor_command() -> (String, Vec<String>) {
+    let raw = std::env::var("VISUAL")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            std::env::var("EDITOR")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        })
+        .unwrap_or_else(|| {
+            if cfg!(windows) {
+                "notepad.exe".to_string()
+            } else {
+                "vi".to_string()
+            }
+        });
+    let mut parts = raw.split_whitespace();
+    let program = parts.next().unwrap_or("vi").to_string();
+    let args = parts.map(str::to_string).collect();
+    (program, args)
+}
+
+fn normalize_edited(text: &str) -> String {
+    text.trim_end_matches(['\r', '\n']).to_string()
+}
+
+fn is_script(program: &str) -> bool {
+    let lower = program.to_ascii_lowercase();
+    lower.ends_with(".cmd") || lower.ends_with(".bat")
+}
+
+fn edit_message(app: &mut App) -> Result<(), String> {
+    let path = std::env::temp_dir().join(format!("fh-message-{}.md", std::process::id()));
+    std::fs::write(&path, app.input.text())
+        .map_err(|err| format!("{}: {err}", tr(app.lang, "tui.editor.failed")))?;
+    let (program, args) = editor_command();
+    let mut command = if cfg!(windows) && is_script(&program) {
+        let mut command = std::process::Command::new("cmd");
+        command.arg("/C").arg(&program);
+        command
+    } else {
+        std::process::Command::new(&program)
+    };
+    let status = command
+        .args(&args)
+        .arg(&path)
+        .status()
+        .map_err(|err| format!("{} {program}: {err}", tr(app.lang, "tui.editor.failed")))?;
+    let text = std::fs::read_to_string(&path)
+        .map_err(|err| format!("{}: {err}", tr(app.lang, "tui.editor.failed")))?;
+    let _ = std::fs::remove_file(&path);
+    if !status.success() {
+        return Err(format!("{}: {status}", tr(app.lang, "tui.editor.failed")));
+    }
+    app.input.set(&normalize_edited(&text));
+    Ok(())
 }
 
 fn start_turn(
@@ -642,5 +735,58 @@ mod tests {
         assert_eq!(app.find.as_ref().expect("поиск").matches, vec![0]);
         handle_key(&mut app, key(KeyCode::Esc, KeyModifiers::NONE));
         assert!(app.find.is_none());
+    }
+
+    #[test]
+    fn slash_commands_quit_and_help() {
+        let mut app = App::new(Lang::Ru, "m", "c");
+        app.input.set("/quit");
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Enter, KeyModifiers::NONE)),
+            Action::Quit
+        );
+        app.input.set("/help");
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Enter, KeyModifiers::NONE)),
+            Action::None
+        );
+        assert!(app.show_help);
+        app.show_help = false;
+        app.input.set("/nope");
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Enter, KeyModifiers::NONE)),
+            Action::None
+        );
+        assert!(app
+            .note
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Неизвестная"));
+    }
+
+    #[test]
+    fn ctrl_g_requests_the_editor() {
+        let mut app = App::new(Lang::Ru, "m", "c");
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Char('g'), KeyModifiers::CONTROL)),
+            Action::Editor
+        );
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Char('\u{7}'), KeyModifiers::NONE)),
+            Action::Editor
+        );
+    }
+
+    #[test]
+    fn edited_text_drops_only_trailing_newlines() {
+        assert_eq!(normalize_edited("первая\nвторая\r\n\n"), "первая\nвторая");
+        assert_eq!(normalize_edited(""), "");
+    }
+
+    #[test]
+    fn script_editors_are_detected() {
+        assert!(is_script("C:\\temp\\edit.cmd"));
+        assert!(is_script("edit.BAT"));
+        assert!(!is_script("notepad.exe"));
     }
 }
