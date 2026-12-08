@@ -463,7 +463,7 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
                 app.menu = None;
                 let no_args = [
                     "help", "quit", "exit", "status", "usage", "mcp", "skills", "copy", "diff",
-                    "init", "review", "context", "theme", "mouse", "export", "new",
+                    "init", "review", "context", "theme", "mouse", "export", "new", "undo",
                 ];
                 if no_args.contains(&command.as_str()) {
                     app.input.set(&format!("/{command}"));
@@ -1010,6 +1010,75 @@ fn slash_command(app: &mut App) -> Action {
     let command = command.trim();
     if command == "elevate" {
         return Action::Elevate;
+    }
+    if command == "resume" || command.starts_with("resume ") {
+        let id = command.strip_prefix("resume").unwrap_or("").trim();
+        let store = fh_store::Store::new();
+        if id.is_empty() {
+            app.note = Some(match store.list() {
+                Ok(rows) => format!(
+                    "Сессии: {}",
+                    rows.iter()
+                        .take(8)
+                        .map(|row| row.id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                Err(err) => err.to_string(),
+            });
+            return Action::None;
+        }
+        match store.open(id) {
+            Ok(session) => {
+                let history = session
+                    .load_messages()
+                    .map(|messages| {
+                        messages
+                            .iter()
+                            .filter_map(|message| {
+                                let role = message.get("role").and_then(|value| value.as_str())?;
+                                let text =
+                                    message.get("content").and_then(|value| value.as_str())?;
+                                if text.is_empty() {
+                                    None
+                                } else {
+                                    Some(format!("{role}: {text}"))
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n\n")
+                    })
+                    .unwrap_or_default();
+                let id = session.info().id.clone();
+                app.reset_session(session);
+                app.branches.push(crate::model::Branch {
+                    prompt: "История сессии".to_string(),
+                    entries: vec![crate::model::Entry::Assistant {
+                        text: history,
+                        done: true,
+                    }],
+                    done: true,
+                    turn: 0,
+                    turns: 0,
+                    revision: 1,
+                });
+                app.note = Some(format!("Продолжена сессия {id}"));
+            }
+            Err(err) => app.note = Some(format!("Сессия: {err}")),
+        }
+        return Action::None;
+    }
+    if command == "undo" {
+        let snapshots = fh_store::Snapshots::with_home(
+            &app.session_dir,
+            std::path::Path::new(&app.cwd),
+            &fh_store::home(),
+        );
+        app.note = Some(match snapshots.undo_last(false) {
+            Ok(report) => format!("Отменено: файлов {}", report.changes.len()),
+            Err(err) => format!("Undo: {err}"),
+        });
+        return Action::None;
     }
     if command == "new" {
         let cwd = PathBuf::from(&app.cwd);
