@@ -1,0 +1,319 @@
+//! Цикл TUI: терминал, ввод, события прогона, отмена.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use crossterm::event::{
+    DisableBracketedPaste, EnableBracketedPaste, Event as TermEvent, EventStream, KeyCode,
+    KeyEvent, KeyEventKind, KeyModifiers,
+};
+use crossterm::execute;
+use fh_core::{AgentConfig, Event, SeqEvent, ShellExecutor};
+use fh_i18n::{tr, Lang};
+use fh_providers::ChatClient;
+use fh_shell::ShellConfig;
+use fh_store::Session;
+use futures_util::StreamExt;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use crate::model::{App, Theme};
+use crate::render::render;
+
+/// Настройки запуска TUI.
+pub struct TuiOptions {
+    /// Язык.
+    pub lang: Lang,
+    /// Модель.
+    pub model: String,
+    /// Корень API.
+    pub api_base: String,
+    /// Ключ.
+    pub api_key: Option<String>,
+    /// Рабочий каталог.
+    pub cwd: PathBuf,
+    /// Максимум ходов.
+    pub max_turns: u32,
+    /// Цвет.
+    pub color: bool,
+    /// ASCII-символы.
+    pub ascii: bool,
+    /// Открытая сессия.
+    pub session: Session,
+}
+
+enum UiEvent {
+    Agent(Event),
+    Output {
+        call_id: String,
+        stdout: String,
+        stderr: String,
+    },
+    Done(Result<String, String>),
+}
+
+/// Запустить TUI до выхода.
+pub async fn run(options: TuiOptions) -> Result<(), String> {
+    let theme = Theme {
+        color: options.color,
+        ascii: options.ascii,
+    };
+    let mut terminal = ratatui::init();
+    let _ = execute!(std::io::stdout(), EnableBracketedPaste);
+
+    let cwd = if options.session.info().cwd.trim().is_empty() {
+        options.cwd.clone()
+    } else {
+        PathBuf::from(&options.session.info().cwd)
+    };
+    let mut app = App::new(
+        options.lang,
+        options.model.clone(),
+        cwd.display().to_string(),
+    );
+    let (tx, mut rx) = mpsc::unbounded_channel::<UiEvent>();
+    let mut events = EventStream::new();
+    let mut tick = tokio::time::interval(Duration::from_millis(50));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut cancel: Option<CancellationToken> = None;
+    let mut quit = false;
+
+    while !quit {
+        terminal
+            .draw(|frame| render(frame, &mut app, theme))
+            .map_err(|err| err.to_string())?;
+
+        tokio::select! {
+            event = events.next() => {
+                match event {
+                    Some(Ok(TermEvent::Key(key))) if key.kind != KeyEventKind::Release => {
+                        match handle_key(&mut app, key) {
+                            Action::Quit => quit = true,
+                            Action::Submit => {
+                                let prompt = app.input.text();
+                                if !prompt.trim().is_empty() {
+                                    app.input.clear();
+                                    cancel = start_turn(&mut app, &options, &tx, &prompt);
+                                }
+                            }
+                            Action::Cancel => {
+                                if let Some(token) = &cancel {
+                                    token.cancel();
+                                    app.cancelling = true;
+                                }
+                            }
+                            Action::Redraw => {
+                                let _ = terminal.clear();
+                            }
+                            Action::None => {}
+                        }
+                    }
+                    Some(Ok(TermEvent::Paste(text))) => app.input.insert_str(&text),
+                    Some(Ok(_)) => {}
+                    Some(Err(err)) => {
+                        app.note = Some(err.to_string());
+                    }
+                    None => quit = true,
+                }
+            }
+            Some(event) = rx.recv() => {
+                apply(&mut app, event, &options.session);
+                while let Ok(event) = rx.try_recv() {
+                    apply(&mut app, event, &options.session);
+                }
+            }
+            _ = tick.tick(), if app.running => {}
+        }
+    }
+
+    ratatui::restore();
+    let _ = execute!(std::io::stdout(), DisableBracketedPaste);
+    Ok(())
+}
+
+fn apply(app: &mut App, event: UiEvent, session: &Session) {
+    match event {
+        UiEvent::Agent(event) => app.on_event(&event),
+        UiEvent::Output {
+            call_id,
+            stdout,
+            stderr,
+        } => app.on_output(&call_id, &stdout, &stderr),
+        UiEvent::Done(result) => {
+            let turns = app.last_turns;
+            if result.is_ok() && turns > 0 {
+                let _ = session.record_turn(turns);
+            }
+            app.finish(result);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Action {
+    None,
+    Quit,
+    Submit,
+    Cancel,
+    Redraw,
+}
+
+fn handle_key(app: &mut App, key: KeyEvent) -> Action {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let alt = key.modifiers.contains(KeyModifiers::ALT);
+    match key.code {
+        KeyCode::Char('c') if ctrl => {
+            if app.running {
+                Action::Cancel
+            } else {
+                Action::Quit
+            }
+        }
+        KeyCode::Char('d') if ctrl => Action::Quit,
+        KeyCode::Char('l') if ctrl => Action::Redraw,
+        KeyCode::Char('o') if ctrl => {
+            app.toggle_expand();
+            Action::None
+        }
+        KeyCode::Char('j') if ctrl => {
+            app.input.push('\n');
+            Action::None
+        }
+        KeyCode::Enter if alt => {
+            app.input.push('\n');
+            Action::None
+        }
+        KeyCode::Enter => {
+            if app.running {
+                app.note = Some(tr(app.lang, "tui.busy").to_string());
+                Action::None
+            } else {
+                Action::Submit
+            }
+        }
+        KeyCode::Esc => {
+            if app.running {
+                Action::Cancel
+            } else {
+                app.input.clear();
+                Action::None
+            }
+        }
+        KeyCode::Up => {
+            app.history_prev();
+            Action::None
+        }
+        KeyCode::Down => {
+            app.history_next();
+            Action::None
+        }
+        KeyCode::Left => {
+            app.input.left();
+            Action::None
+        }
+        KeyCode::Right => {
+            app.input.right();
+            Action::None
+        }
+        KeyCode::Home => {
+            app.input.home();
+            Action::None
+        }
+        KeyCode::End => {
+            app.input.end();
+            app.to_end();
+            Action::None
+        }
+        KeyCode::Backspace => {
+            app.input.backspace();
+            Action::None
+        }
+        KeyCode::Delete => {
+            app.input.delete();
+            Action::None
+        }
+        KeyCode::PageUp => {
+            app.page_up(10);
+            Action::None
+        }
+        KeyCode::PageDown => {
+            app.page_down(10);
+            Action::None
+        }
+        KeyCode::Char(ch) if !ctrl && !alt => {
+            app.input.push(ch);
+            Action::None
+        }
+        _ => Action::None,
+    }
+}
+
+fn start_turn(
+    app: &mut App,
+    options: &TuiOptions,
+    tx: &mpsc::UnboundedSender<UiEvent>,
+    prompt: &str,
+) -> Option<CancellationToken> {
+    let messages = match options.session.load_messages() {
+        Ok(messages) => messages,
+        Err(err) => {
+            app.note = Some(err.to_string());
+            return None;
+        }
+    };
+    let workdir = if options.session.info().cwd.trim().is_empty() {
+        options.cwd.clone()
+    } else {
+        PathBuf::from(&options.session.info().cwd)
+    };
+    let cfg = AgentConfig {
+        max_turns: options.max_turns,
+        transcript_path: options.session.transcript_path(),
+        initial_messages: messages,
+        workdir: workdir.clone(),
+        session_dir: Some(options.session.dir().to_path_buf()),
+        ..AgentConfig::default()
+    };
+    let client = ChatClient::new(
+        options.api_base.clone(),
+        options.model.clone(),
+        options.api_key.clone(),
+    );
+    let shell_cfg = ShellConfig {
+        cwd: workdir,
+        timeout: Duration::from_secs(120),
+        ..ShellConfig::default()
+    };
+    let task = prompt.to_string();
+    app.remember(prompt);
+    app.begin(prompt);
+
+    let cancel = CancellationToken::new();
+    let task_cancel = cancel.clone();
+    let tx = tx.clone();
+    tokio::spawn(async move {
+        let executor = ShellExecutor::new(shell_cfg);
+        let mut on_event = |event: &SeqEvent| {
+            let _ = tx.send(UiEvent::Agent(event.event.clone()));
+        };
+        let sink = |call_id: &str, stdout: &str, stderr: &str| {
+            let _ = tx.send(UiEvent::Output {
+                call_id: call_id.to_string(),
+                stdout: stdout.to_string(),
+                stderr: stderr.to_string(),
+            });
+        };
+        let result = fh_core::run_task_with(
+            &client,
+            &executor,
+            &cfg,
+            &task,
+            task_cancel,
+            &mut on_event,
+            Some(&sink),
+        )
+        .await;
+        let _ = tx.send(UiEvent::Done(result.map_err(|err| err.to_string())));
+    });
+    Some(cancel)
+}

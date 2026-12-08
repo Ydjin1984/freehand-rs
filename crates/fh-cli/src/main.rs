@@ -2,6 +2,7 @@
 //!
 //! W0: `doctor`, `plan`. W1: `-p` и `--json`. W2: сессии, undo, импорт.
 
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -83,6 +84,14 @@ struct Cli {
     /// Не создавать сессию: транскрипт во временном файле
     #[arg(long = "no-session")]
     no_session: bool,
+
+    /// Без цвета (как NO_COLOR)
+    #[arg(long = "no-color")]
+    no_color: bool,
+
+    /// ASCII-символы вместо рамок
+    #[arg(long = "ascii")]
+    ascii: bool,
 
     #[command(subcommand)]
     command: Option<Cmd>,
@@ -166,7 +175,16 @@ fn main() {
         println!("fh {}", fh_core::VERSION);
         return;
     }
-    if cli.help || (cli.command.is_none() && cli.task.is_none()) {
+    if cli.help {
+        print_help(lang);
+        return;
+    }
+    if cli.command.is_none() && cli.task.is_none() {
+        // Интерактивный режим только в настоящем терминале: в конвейере — справка.
+        if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+            let code = run_tui(&cli, lang);
+            std::process::exit(code);
+        }
         print_help(lang);
         return;
     }
@@ -204,6 +222,7 @@ fn print_help(lang: Lang) {
             println!();
             println!("Использование:");
             println!("  fh [--lang ru|en] <команда>");
+            println!("  fh                                 открыть интерфейс (в терминале)");
             println!("  fh -p \"задача\" [--json] [--model M] [--api-base URL]");
             println!();
             println!("Команды:");
@@ -227,6 +246,8 @@ fn print_help(lang: Lang) {
             println!("      --cwd <путь>        рабочий каталог");
             println!("      --session <id>      продолжить сессию");
             println!("      --no-session        не создавать сессию");
+            println!("      --no-color          без цвета (как NO_COLOR)");
+            println!("      --ascii             ASCII-символы вместо рамок");
             println!();
             println!("Общие опции:");
             println!("  --lang <ru|en>   Язык интерфейса (по умолчанию ru)");
@@ -238,6 +259,7 @@ fn print_help(lang: Lang) {
             println!();
             println!("Usage:");
             println!("  fh [--lang ru|en] <command>");
+            println!("  fh                                 open the interface (in a terminal)");
             println!("  fh -p \"task\" [--json] [--model M] [--api-base URL]");
             println!();
             println!("Commands:");
@@ -261,6 +283,8 @@ fn print_help(lang: Lang) {
             println!("      --cwd <path>       working directory");
             println!("      --session <id>     continue a session");
             println!("      --no-session       do not create a session");
+            println!("      --no-color         no color (like NO_COLOR)");
+            println!("      --ascii            ASCII glyphs instead of box drawing");
             println!();
             println!("General:");
             println!("  --lang <ru|en>   Interface language (default ru)");
@@ -377,7 +401,7 @@ fn plan(lang: Lang) {
         ("plan.w0", 0),
         ("plan.w1", 0),
         ("plan.w2", 0),
-        ("plan.w3", 2),
+        ("plan.w3", 1),
         ("plan.w4", 2),
         ("plan.w5", 2),
         ("plan.w6", 2),
@@ -395,6 +419,80 @@ fn plan(lang: Lang) {
     }
     println!();
     println!("{}", tr(lang, "plan.hint"));
+}
+
+fn run_tui(cli: &Cli, lang: Lang) -> i32 {
+    if cli.provider != "openai-chat" {
+        eprintln!(
+            "Провайдер {} в W3 не поддержан: используйте openai-chat.",
+            cli.provider
+        );
+        return 2;
+    }
+    let api_base = cli
+        .api_base
+        .clone()
+        .or_else(|| std::env::var("FREEHAND_API_BASE").ok())
+        .or_else(|| std::env::var("OPENAI_CHAT_API_BASE").ok());
+    let Some(api_base) = api_base else {
+        eprintln!("Не задан --api-base (или FREEHAND_API_BASE).");
+        return 2;
+    };
+    let model = cli
+        .model
+        .clone()
+        .or_else(|| std::env::var("FREEHAND_MODEL").ok())
+        .unwrap_or_else(|| "gpt-4o-mini".to_string());
+    let api_key = std::env::var(&cli.api_key_env)
+        .ok()
+        .filter(|key| !key.trim().is_empty());
+    let cwd = cli
+        .cwd
+        .clone()
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+
+    let store = Store::new();
+    let session = match &cli.session {
+        Some(prefix) => store.open(prefix),
+        None => store.create(&cwd, Some(&cli.provider), Some(&model), true),
+    };
+    let session = match session {
+        Ok(session) => session,
+        Err(err) => {
+            eprintln!("Не удалось открыть сессию: {err}");
+            return 2;
+        }
+    };
+    let color = !cli.no_color && std::env::var_os("NO_COLOR").is_none();
+    let options = fh_tui::TuiOptions {
+        lang,
+        model,
+        api_base,
+        api_key,
+        cwd,
+        max_turns: cli.max_turns,
+        color,
+        ascii: cli.ascii,
+        session,
+    };
+
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(err) => {
+            eprintln!("Не удалось создать runtime: {err}");
+            return 5;
+        }
+    };
+    match runtime.block_on(fh_tui::run(options)) {
+        Ok(()) => 0,
+        Err(err) => {
+            eprintln!("Ошибка интерфейса: {err}");
+            5
+        }
+    }
 }
 
 fn run_cli(cli: &Cli, lang: Lang, task: &str) -> i32 {

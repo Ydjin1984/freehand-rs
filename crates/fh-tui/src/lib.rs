@@ -1,0 +1,15 @@
+//! Терминальный интерфейс freehand-rs: лента веток, ввод, статус.
+//!
+//! Отрисовка по событиям, пакетирование стриминга, прокрутка истории,
+//! отмена хода. Поведение и форматы — по docs/tui-reference.md.
+
+mod app;
+mod model;
+mod render;
+
+pub use app::{run, TuiOptions};
+pub use model::{
+    duration_text, output_text, percent_text, plural_lines, App, Branch, Entry, Theme, ToolDone,
+    ToolView,
+};
+pub use render::{feed_lines, render, render_at};

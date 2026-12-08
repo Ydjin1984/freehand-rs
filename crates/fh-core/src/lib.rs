@@ -169,6 +169,11 @@ fn read_transcript(path: &Path) -> Option<Vec<Value>> {
     serde_json::from_str::<Vec<Value>>(&text).ok()
 }
 
+/// Полный вывод вызова для интерфейса: (call_id, stdout, stderr).
+///
+/// Отдельный канал, а не поле события: NDJSON и паритет W1 не меняются.
+pub type OutputSink<'a> = &'a (dyn Fn(&str, &str, &str) + Send + Sync);
+
 /// Один прогон задачи. Возвращает финальный текст модели.
 pub async fn run_task(
     client: &ChatClient,
@@ -177,6 +182,20 @@ pub async fn run_task(
     task: &str,
     cancel: CancellationToken,
     on_event: &mut (dyn FnMut(&SeqEvent) + Send),
+) -> Result<String, AgentError> {
+    run_task_with(client, executor, cfg, task, cancel, on_event, None).await
+}
+
+/// Прогон с полным выводом инструментов для интерфейса.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_task_with(
+    client: &ChatClient,
+    executor: &dyn ToolExecutor,
+    cfg: &AgentConfig,
+    task: &str,
+    cancel: CancellationToken,
+    on_event: &mut (dyn FnMut(&SeqEvent) + Send),
+    on_output: Option<OutputSink<'_>>,
 ) -> Result<String, AgentError> {
     let tool = shell_tool(&fh_shell::tool_description(&ShellConfig::default()));
     let snapshots = cfg
@@ -383,6 +402,9 @@ pub async fn run_task(
             let result = executor
                 .run(&command, timeout_s.map(Duration::from_secs), cancel.clone())
                 .await;
+            if let Some(sink) = on_output {
+                sink(&call_id, &result.stdout, &result.stderr);
+            }
 
             if cancel.is_cancelled() && result.outcome != Outcome::Cancelled {
                 // отмена уже отражена исходом; иначе просто не продолжаем

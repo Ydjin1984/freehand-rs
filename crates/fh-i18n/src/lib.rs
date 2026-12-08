@@ -120,8 +120,8 @@ pub const CATALOG: &[Entry] = &[
     },
     Entry {
         key: "plan.w2",
-        ru: "W2  сессии, снапшоты, undo, метр",
-        en: "W2  sessions, snapshots, undo, meter",
+        ru: "W2  сессии, снапшоты, undo",
+        en: "W2  sessions, snapshots, undo",
     },
     Entry {
         key: "plan.w3",
@@ -130,8 +130,8 @@ pub const CATALOG: &[Entry] = &[
     },
     Entry {
         key: "plan.w4",
-        ru: "W4  провайдеры и авторизация",
-        en: "W4  providers and auth",
+        ru: "W4  провайдеры, авторизация, метр",
+        en: "W4  providers, auth, meter",
     },
     Entry {
         key: "plan.w5",
@@ -287,6 +287,86 @@ pub const CATALOG: &[Entry] = &[
         key: "role.other",
         ru: "?",
         en: "?",
+    },
+    Entry {
+        key: "tui.you",
+        ru: "Вы: ",
+        en: "You: ",
+    },
+    Entry {
+        key: "tui.assistant",
+        ru: "FreeHand: ",
+        en: "FreeHand: ",
+    },
+    Entry {
+        key: "tui.context",
+        ru: "Контекст",
+        en: "Context",
+    },
+    Entry {
+        key: "tui.context.none",
+        ru: "—",
+        en: "—",
+    },
+    Entry {
+        key: "tui.placeholder",
+        ru: "Введите сообщение…",
+        en: "Type a message…",
+    },
+    Entry {
+        key: "tui.line.one",
+        ru: "строка",
+        en: "line",
+    },
+    Entry {
+        key: "tui.line.few",
+        ru: "строки",
+        en: "lines",
+    },
+    Entry {
+        key: "tui.line.many",
+        ru: "строк",
+        en: "lines",
+    },
+    Entry {
+        key: "tui.output",
+        ru: "вывод",
+        en: "output",
+    },
+    Entry {
+        key: "tui.seconds",
+        ru: "с",
+        en: "s",
+    },
+    Entry {
+        key: "tui.timeout",
+        ru: "таймаут",
+        en: "timeout",
+    },
+    Entry {
+        key: "tui.cancelled",
+        ru: "отменено",
+        en: "cancelled",
+    },
+    Entry {
+        key: "tui.not_started",
+        ru: "не запущено",
+        en: "not started",
+    },
+    Entry {
+        key: "tui.denied",
+        ru: "отклонено",
+        en: "denied",
+    },
+    Entry {
+        key: "tui.truncated",
+        ru: "усечено",
+        en: "truncated",
+    },
+    Entry {
+        key: "tui.busy",
+        ru: "Ход уже идёт: дождитесь ответа или нажмите Esc",
+        en: "A turn is running: wait for it or press Esc",
     },
     Entry {
         key: "error.unknown_key",

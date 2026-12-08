@@ -1,0 +1,745 @@
+//! Состояние TUI и форматы строк: ветки, вызовы, шкала контекста.
+
+use std::time::{Duration, Instant};
+
+use fh_core::Event;
+use fh_i18n::{plural_ru, tr, Lang};
+
+/// Начало ветки или промежуточный шаг.
+pub const BRANCH: &str = "├─";
+/// Завершение ветки.
+pub const CLOSE: &str = "└─";
+/// Продолжение строки.
+pub const PIPE: &str = "│";
+/// Многоточие (в ASCII-режиме заменяется).
+pub const ELLIPSIS: &str = "…";
+/// Заполненная ячейка шкалы.
+pub const BAR_FULL: &str = "█";
+/// Пустая ячейка шкалы.
+pub const BAR_EMPTY: &str = "░";
+
+/// Оформление: цвет и ASCII-символы.
+#[derive(Debug, Clone, Copy)]
+pub struct Theme {
+    /// Цвет включён (NO_COLOR и --no-color выключают).
+    pub color: bool,
+    /// ASCII-символы вместо рамок.
+    pub ascii: bool,
+}
+
+impl Default for Theme {
+    fn default() -> Self {
+        Self {
+            color: true,
+            ascii: false,
+        }
+    }
+}
+
+impl Theme {
+    /// Символ с ASCII-заменой.
+    pub fn glyph<'a>(&self, unicode: &'a str, ascii: &'a str) -> &'a str {
+        if self.ascii {
+            ascii
+        } else {
+            unicode
+        }
+    }
+
+    /// Многоточие.
+    pub fn ellipsis(&self) -> &'static str {
+        if self.ascii {
+            "~"
+        } else {
+            ELLIPSIS
+        }
+    }
+}
+
+/// Поле ввода с курсором.
+#[derive(Debug, Default)]
+pub struct Input {
+    chars: Vec<char>,
+    cursor: usize,
+}
+
+impl Input {
+    /// Текст.
+    pub fn text(&self) -> String {
+        self.chars.iter().collect()
+    }
+
+    /// Символы.
+    pub fn chars(&self) -> &[char] {
+        &self.chars
+    }
+
+    /// Позиция курсора (в символах).
+    pub fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    /// Пусто.
+    pub fn is_empty(&self) -> bool {
+        self.chars.is_empty()
+    }
+
+    /// Сколько строк занимает ввод.
+    pub fn line_count(&self) -> usize {
+        self.chars.iter().filter(|ch| **ch == '\n').count() + 1
+    }
+
+    /// Вставить символ.
+    pub fn push(&mut self, ch: char) {
+        self.chars.insert(self.cursor, ch);
+        self.cursor += 1;
+    }
+
+    /// Вставить строку.
+    pub fn insert_str(&mut self, text: &str) {
+        for ch in text.chars() {
+            self.push(ch);
+        }
+    }
+
+    /// Удалить символ перед курсором.
+    pub fn backspace(&mut self) -> bool {
+        if self.cursor == 0 {
+            return false;
+        }
+        self.cursor -= 1;
+        self.chars.remove(self.cursor);
+        true
+    }
+
+    /// Удалить символ под курсором.
+    pub fn delete(&mut self) -> bool {
+        if self.cursor >= self.chars.len() {
+            return false;
+        }
+        self.chars.remove(self.cursor);
+        true
+    }
+
+    /// Курсор влево.
+    pub fn left(&mut self) {
+        self.cursor = self.cursor.saturating_sub(1);
+    }
+
+    /// Курсор вправо.
+    pub fn right(&mut self) {
+        if self.cursor < self.chars.len() {
+            self.cursor += 1;
+        }
+    }
+
+    /// В начало.
+    pub fn home(&mut self) {
+        self.cursor = 0;
+    }
+
+    /// В конец.
+    pub fn end(&mut self) {
+        self.cursor = self.chars.len();
+    }
+
+    /// Очистить.
+    pub fn clear(&mut self) {
+        self.chars.clear();
+        self.cursor = 0;
+    }
+
+    /// Забрать текст и очистить поле.
+    pub fn take(&mut self) -> String {
+        let text = self.text();
+        self.clear();
+        text
+    }
+
+    /// Заменить текст, курсор в конце.
+    pub fn set(&mut self, text: &str) {
+        self.chars = text.chars().collect();
+        self.cursor = self.chars.len();
+    }
+}
+/// Итог вызова инструмента.
+#[derive(Debug, Clone)]
+pub struct ToolDone {
+    /// Исход: exited, timed_out, cancelled, spawn_error, denied.
+    pub outcome: String,
+    /// Причина для не-exited.
+    pub reason: Option<String>,
+    /// Код возврата.
+    pub exit_code: Option<i32>,
+    /// Длительность.
+    pub duration: Duration,
+    /// Байт stdout.
+    pub stdout_bytes: usize,
+    /// Короткий stderr.
+    pub stderr_preview: String,
+    /// Вывод усечён.
+    pub truncated: bool,
+}
+
+/// Вызов инструмента в ленте.
+#[derive(Debug)]
+pub struct ToolView {
+    /// Идентификатор вызова.
+    pub call_id: String,
+    /// Команда.
+    pub command: String,
+    /// Когда начался.
+    pub started: Instant,
+    /// Итог, когда завершился.
+    pub done: Option<ToolDone>,
+    /// Полный stdout (для Ctrl-O).
+    pub stdout: String,
+    /// Полный stderr (для Ctrl-O).
+    pub stderr: String,
+    /// Полный вывод раскрыт.
+    pub expanded: bool,
+}
+
+impl ToolView {
+    /// Сколько строк в выводе (для строки «вывод: N строк»).
+    pub fn stdout_lines(&self) -> usize {
+        self.stdout.lines().count()
+    }
+}
+
+/// Элемент ветки.
+#[derive(Debug)]
+pub enum Entry {
+    /// Текст модели.
+    Assistant {
+        /// Текст.
+        text: String,
+        /// Ход завершён.
+        done: bool,
+    },
+    /// Вызов инструмента.
+    Tool(Box<ToolView>),
+    /// Ошибка прогона.
+    Error(String),
+}
+
+/// Одна ветка: запрос и всё, что за ним.
+#[derive(Debug)]
+pub struct Branch {
+    /// Запрос пользователя.
+    pub prompt: String,
+    /// Элементы.
+    pub entries: Vec<Entry>,
+    /// Ветка завершена.
+    pub done: bool,
+    /// Последний ход.
+    pub turn: u32,
+    /// Сколько ходов занял прогон.
+    pub turns: u32,
+}
+
+/// Состояние интерфейса.
+#[derive(Debug)]
+pub struct App {
+    /// Язык.
+    pub lang: Lang,
+    /// Модель.
+    pub model: String,
+    /// Рабочий каталог.
+    pub cwd: String,
+    /// Оболочка.
+    pub shell: String,
+    /// Ветки запросов.
+    pub branches: Vec<Branch>,
+    /// Поле ввода.
+    pub input: Input,
+    /// Начальная строка окна ленты.
+    pub scroll: usize,
+    /// Лента прижата к хвосту.
+    pub follow: bool,
+    /// Максимальная прокрутка при последнем кадре.
+    pub max_scroll: usize,
+    /// Идёт прогон.
+    pub running: bool,
+    /// Запрошена отмена.
+    pub cancelling: bool,
+    /// Использовано токенов контекста.
+    pub context_used: Option<u64>,
+    /// Окно модели.
+    pub context_window: Option<u64>,
+    /// История отправленного.
+    pub history: Vec<String>,
+    /// Позиция в истории.
+    pub history_at: Option<usize>,
+    /// Ходов в последнем прогоне.
+    pub last_turns: u32,
+    /// Служебная подсказка.
+    pub note: Option<String>,
+}
+impl App {
+    /// Новое состояние.
+    pub fn new(lang: Lang, model: impl Into<String>, cwd: impl Into<String>) -> Self {
+        Self {
+            lang,
+            model: model.into(),
+            cwd: cwd.into(),
+            shell: "pwsh".to_string(),
+            branches: Vec::new(),
+            input: Input::default(),
+            scroll: 0,
+            follow: true,
+            max_scroll: 0,
+            running: false,
+            cancelling: false,
+            context_used: None,
+            context_window: None,
+            history: Vec::new(),
+            history_at: None,
+            last_turns: 0,
+            note: None,
+        }
+    }
+
+    /// Текущая (незавершённая) ветка.
+    pub fn active_branch(&self) -> Option<&Branch> {
+        self.branches.iter().rev().find(|branch| !branch.done)
+    }
+
+    fn active_branch_mut(&mut self) -> Option<&mut Branch> {
+        self.branches.iter_mut().rev().find(|branch| !branch.done)
+    }
+
+    /// Начать ветку.
+    pub fn begin(&mut self, prompt: &str) {
+        for branch in &mut self.branches {
+            branch.done = true;
+        }
+        self.branches.push(Branch {
+            prompt: prompt.to_string(),
+            entries: Vec::new(),
+            done: false,
+            turn: 0,
+            turns: 0,
+        });
+        self.running = true;
+        self.cancelling = false;
+        self.scroll = 0;
+        self.follow = true;
+        self.last_turns = 0;
+        self.note = None;
+    }
+
+    /// Событие прогона.
+    pub fn on_event(&mut self, event: &Event) {
+        match event {
+            Event::TurnStarted { turn_id } => {
+                if let Some(branch) = self.active_branch_mut() {
+                    branch.turn = *turn_id;
+                }
+            }
+            Event::Text { delta, .. } => {
+                if delta.is_empty() {
+                    return;
+                }
+                if let Some(branch) = self.active_branch_mut() {
+                    match branch.entries.last_mut() {
+                        Some(Entry::Assistant { text, done }) if !*done => text.push_str(delta),
+                        _ => branch.entries.push(Entry::Assistant {
+                            text: delta.clone(),
+                            done: false,
+                        }),
+                    }
+                }
+            }
+            Event::ToolStarted {
+                call_id, command, ..
+            } => {
+                if let Some(branch) = self.active_branch_mut() {
+                    mark_assistant_done(branch);
+                    branch.entries.push(Entry::Tool(Box::new(ToolView {
+                        call_id: call_id.clone(),
+                        command: command.clone(),
+                        started: Instant::now(),
+                        done: None,
+                        stdout: String::new(),
+                        stderr: String::new(),
+                        expanded: false,
+                    })));
+                }
+            }
+            Event::ToolFinished {
+                call_id,
+                outcome,
+                reason,
+                exit_code,
+                duration_ms,
+                stdout_bytes,
+                stderr_preview,
+                truncated,
+                ..
+            } => {
+                let done = ToolDone {
+                    outcome: outcome.clone(),
+                    reason: reason.clone(),
+                    exit_code: *exit_code,
+                    duration: Duration::from_millis(*duration_ms),
+                    stdout_bytes: *stdout_bytes,
+                    stderr_preview: stderr_preview.clone(),
+                    truncated: *truncated,
+                };
+                self.finish_tool(call_id, done);
+            }
+            Event::TurnFinished { .. } => {
+                if let Some(branch) = self.active_branch_mut() {
+                    mark_assistant_done(branch);
+                }
+            }
+            Event::Result { text, turns } => {
+                self.last_turns = *turns;
+                if let Some(branch) = self.active_branch_mut() {
+                    if !text.is_empty() {
+                        match branch.entries.last_mut() {
+                            Some(Entry::Assistant { text: last, done }) => {
+                                if last.is_empty() {
+                                    *last = text.clone();
+                                }
+                                *done = true;
+                            }
+                            _ => branch.entries.push(Entry::Assistant {
+                                text: text.clone(),
+                                done: true,
+                            }),
+                        }
+                    }
+                    mark_assistant_done(branch);
+                    branch.done = true;
+                    branch.turns = *turns;
+                }
+                self.running = false;
+            }
+            Event::Error { message } => {
+                if let Some(branch) = self.active_branch_mut() {
+                    branch.entries.push(Entry::Error(message.clone()));
+                }
+                self.running = false;
+            }
+        }
+    }
+
+    /// Полный вывод вызова (для Ctrl-O).
+    pub fn on_output(&mut self, call_id: &str, stdout: &str, stderr: &str) {
+        for branch in self.branches.iter_mut().rev() {
+            for entry in branch.entries.iter_mut().rev() {
+                if let Entry::Tool(tool) = entry {
+                    if tool.call_id == call_id {
+                        tool.stdout = stdout.to_string();
+                        tool.stderr = stderr.to_string();
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Завершение прогона (успех или ошибка).
+    pub fn finish(&mut self, result: Result<String, String>) {
+        if let Err(message) = &result {
+            let has_error = self
+                .active_branch()
+                .map(|branch| matches!(branch.entries.last(), Some(Entry::Error(_))))
+                .unwrap_or(false);
+            if !has_error {
+                if let Some(branch) = self.active_branch_mut() {
+                    branch.entries.push(Entry::Error(message.clone()));
+                }
+            }
+        }
+        if let Some(branch) = self.active_branch_mut() {
+            mark_assistant_done(branch);
+            branch.done = true;
+        }
+        self.running = false;
+        self.cancelling = false;
+    }
+
+    fn finish_tool(&mut self, call_id: &str, done: ToolDone) {
+        for branch in self.branches.iter_mut().rev() {
+            for entry in branch.entries.iter_mut().rev() {
+                if let Entry::Tool(tool) = entry {
+                    if tool.call_id == call_id {
+                        tool.done = Some(done);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Раскрыть или свернуть последний вызов (Ctrl-O).
+    pub fn toggle_expand(&mut self) {
+        for branch in self.branches.iter_mut().rev() {
+            for entry in branch.entries.iter_mut().rev() {
+                if let Entry::Tool(tool) = entry {
+                    tool.expanded = !tool.expanded;
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Процент контекста, если известны токены и окно.
+    pub fn context_percent(&self) -> Option<u8> {
+        match (self.context_used, self.context_window) {
+            (Some(used), Some(window)) if window > 0 => {
+                Some(((used.saturating_mul(100) / window).min(100)) as u8)
+            }
+            _ => None,
+        }
+    }
+
+    /// Прокрутка вверх; позиция дальше не сбивается новыми событиями.
+    pub fn page_up(&mut self, page: usize) {
+        self.follow = false;
+        self.scroll = self.scroll.saturating_sub(page.max(1));
+    }
+
+    /// Прокрутка вниз.
+    pub fn page_down(&mut self, page: usize) {
+        self.scroll = self.scroll.saturating_add(page.max(1));
+        if self.scroll >= self.max_scroll {
+            self.scroll = self.max_scroll;
+            self.follow = true;
+        }
+    }
+
+    /// К хвосту.
+    pub fn to_end(&mut self) {
+        self.follow = true;
+        self.scroll = self.max_scroll;
+    }
+
+    /// Предыдущий ввод из истории.
+    pub fn history_prev(&mut self) {
+        if self.history.is_empty() {
+            return;
+        }
+        let index = match self.history_at {
+            Some(0) | None => self.history.len() - 1,
+            Some(index) => index - 1,
+        };
+        self.history_at = Some(index);
+        self.input.set(&self.history[index]);
+    }
+
+    /// Следующий ввод из истории.
+    pub fn history_next(&mut self) {
+        let Some(index) = self.history_at else {
+            return;
+        };
+        if index + 1 < self.history.len() {
+            self.history_at = Some(index + 1);
+            let text = self.history[index + 1].clone();
+            self.input.set(&text);
+        } else {
+            self.history_at = None;
+            self.input.clear();
+        }
+    }
+
+    /// Запомнить отправленное.
+    pub fn remember(&mut self, prompt: &str) {
+        if !prompt.trim().is_empty() {
+            self.history.push(prompt.to_string());
+        }
+        self.history_at = None;
+    }
+}
+
+fn mark_assistant_done(branch: &mut Branch) {
+    if let Some(Entry::Assistant { done, .. }) = branch.entries.last_mut() {
+        *done = true;
+    }
+}
+
+/// Строка/строки: 1 строка, 2 строки, 5 строк, 11 строк, 21 строка.
+pub fn plural_lines(lang: Lang, n: usize) -> String {
+    match lang {
+        Lang::Ru => format!(
+            "{n} {}",
+            plural_ru(
+                n as i64,
+                tr(lang, "tui.line.one"),
+                tr(lang, "tui.line.few"),
+                tr(lang, "tui.line.many")
+            )
+        ),
+        Lang::En => {
+            if n == 1 {
+                format!("{n} {}", tr(lang, "tui.line.one"))
+            } else {
+                format!("{n} {}", tr(lang, "tui.line.many"))
+            }
+        }
+    }
+}
+
+/// «вывод: N строк» / «output: N lines».
+pub fn output_text(lang: Lang, n: usize) -> String {
+    format!("{}: {}", tr(lang, "tui.output"), plural_lines(lang, n))
+}
+
+/// Длительность: 0.2 с / 120 с.
+pub fn duration_text(lang: Lang, duration: Duration) -> String {
+    let seconds = duration.as_secs_f64();
+    let unit = tr(lang, "tui.seconds");
+    if seconds >= 10.0 {
+        format!("{seconds:.0} {unit}")
+    } else {
+        format!("{seconds:.1} {unit}")
+    }
+}
+
+/// Шкала контекста: заполненные и пустые ячейки.
+pub fn context_bar(percent: Option<u8>, cells: usize, theme: Theme) -> String {
+    let cells = cells.max(1);
+    let filled = match percent {
+        Some(percent) => ((cells as f64 * f64::from(percent) / 100.0).round() as usize).min(cells),
+        None => 0,
+    };
+    let full = theme.glyph(BAR_FULL, "#");
+    let empty = theme.glyph(BAR_EMPTY, "-");
+    format!("{}{}", full.repeat(filled), empty.repeat(cells - filled))
+}
+
+/// Текст процента: 33% или —.
+pub fn percent_text(percent: Option<u8>, theme: Theme) -> String {
+    match percent {
+        Some(percent) => format!("{percent}%"),
+        None => theme.glyph("—", "-").to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plurals_follow_russian_rules() {
+        assert_eq!(plural_lines(Lang::Ru, 1), "1 строка");
+        assert_eq!(plural_lines(Lang::Ru, 2), "2 строки");
+        assert_eq!(plural_lines(Lang::Ru, 5), "5 строк");
+        assert_eq!(plural_lines(Lang::Ru, 11), "11 строк");
+        assert_eq!(plural_lines(Lang::Ru, 21), "21 строка");
+        assert_eq!(plural_lines(Lang::En, 1), "1 line");
+        assert_eq!(plural_lines(Lang::En, 2), "2 lines");
+        assert_eq!(output_text(Lang::Ru, 4), "вывод: 4 строки");
+        assert_eq!(output_text(Lang::En, 4), "output: 4 lines");
+    }
+
+    #[test]
+    fn durations_use_seconds() {
+        assert_eq!(duration_text(Lang::Ru, Duration::from_millis(200)), "0.2 с");
+        assert_eq!(duration_text(Lang::Ru, Duration::from_secs(120)), "120 с");
+        assert_eq!(duration_text(Lang::En, Duration::from_millis(500)), "0.5 s");
+    }
+
+    #[test]
+    fn context_bars_and_text() {
+        let theme = Theme::default();
+        assert_eq!(context_bar(Some(0), 6, theme), "░░░░░░");
+        assert_eq!(context_bar(Some(33), 6, theme), "██░░░░");
+        assert_eq!(context_bar(Some(100), 6, theme), "██████");
+        assert_eq!(context_bar(None, 6, theme), "░░░░░░");
+        assert_eq!(
+            context_bar(
+                Some(33),
+                6,
+                Theme {
+                    color: false,
+                    ascii: true
+                }
+            ),
+            "##----"
+        );
+        assert_eq!(percent_text(None, theme), "—");
+        assert_eq!(
+            percent_text(
+                None,
+                Theme {
+                    color: false,
+                    ascii: true
+                }
+            ),
+            "-"
+        );
+    }
+
+    #[test]
+    fn context_percent_clamps_to_100() {
+        let mut app = App::new(Lang::Ru, "m", "c");
+        assert_eq!(app.context_percent(), None);
+        app.context_used = Some(33);
+        app.context_window = Some(100);
+        assert_eq!(app.context_percent(), Some(33));
+        app.context_used = Some(200);
+        assert_eq!(app.context_percent(), Some(100));
+    }
+
+    #[test]
+    fn input_edits_unicode_by_chars() {
+        let mut input = Input::default();
+        input.insert_str("привет");
+        input.left();
+        input.push('!');
+        assert_eq!(input.text(), "приве!т");
+        assert!(input.backspace());
+        assert_eq!(input.text(), "привет");
+        input.home();
+        assert!(input.delete());
+        assert_eq!(input.text(), "ривет");
+    }
+
+    #[test]
+    fn history_walks_back_and_forward() {
+        let mut app = App::new(Lang::Ru, "m", "c");
+        app.remember("первый");
+        app.remember("второй");
+        app.history_prev();
+        assert_eq!(app.input.text(), "второй");
+        app.history_prev();
+        assert_eq!(app.input.text(), "первый");
+        app.history_next();
+        assert_eq!(app.input.text(), "второй");
+        app.history_next();
+        assert!(app.input.is_empty());
+    }
+
+    #[test]
+    fn events_build_one_branch_per_request() {
+        let mut app = App::new(Lang::Ru, "m", "c");
+        app.begin("запрос");
+        app.on_event(&Event::TurnStarted { turn_id: 1 });
+        app.on_event(&Event::Text {
+            turn_id: 1,
+            delta: "шаг".to_string(),
+        });
+        app.on_event(&Event::ToolStarted {
+            turn_id: 1,
+            call_id: "c1".to_string(),
+            name: "shell".to_string(),
+            command: "dir".to_string(),
+        });
+        app.on_event(&Event::TurnFinished { turn_id: 1 });
+        app.on_event(&Event::Result {
+            text: "готово".to_string(),
+            turns: 2,
+        });
+        app.finish(Ok("готово".to_string()));
+        assert_eq!(app.branches.len(), 1);
+        assert!(app.branches[0].done);
+        assert_eq!(app.branches[0].turns, 2);
+        app.begin("второй");
+        assert_eq!(app.branches.len(), 2);
+        assert!(app.branches[0].done);
+    }
+}

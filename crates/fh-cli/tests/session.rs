@@ -352,3 +352,13 @@ fn session_lock_is_cross_process() {
     assert!(free.status.success());
     assert!(String::from_utf8_lossy(&free.stdout).contains("Нет чекпоинтов"));
 }
+
+#[test]
+fn tui_requires_a_terminal() {
+    let out = fh().output().expect("справка");
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("Использование:"), "ожидалась справка: {text}");
+    assert!(text.contains("--ascii"));
+    assert!(text.contains("--no-color"));
+}

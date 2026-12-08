@@ -23,6 +23,7 @@ fh-i18n = { path = "../fh-i18n" }
 fh-providers = { path = "../fh-providers" }
 fh-shell = { path = "../fh-shell" }
 fh-store = { path = "../fh-store" }
+fh-tui = { path = "../fh-tui" }
 clap = { workspace = true }
 serde_json = { workspace = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time"] }
