@@ -1,0 +1,121 @@
+# Паритет с оригиналом Freehand
+
+Аудит на 2026-12-08. База: `upstream/`, Freehand 0.1.3, commit `67dfee3a8c7e3b4bb0359d8b9a77fc909db0c3e9` (2026-12-07).
+Метод: разбор `src/freehand/`, `docs/usage.md`, `docs/config.md`, `pyproject.toml` и запуск `freehand --help`; наш порт — по коду, `fh --help`, тестам и живым прогонам.
+
+## Короткий ответ
+
+Полного паритета нет. Из 13 крупных групп ни одна не закрыта полностью: 7 частично, 6 не начаты.
+По объёму: оригинал — ~19,4 тыс. строк Python + ~12,6 тыс. JavaScript, 147 тестовых файлов и 1315 тестовых функций; порт — ~8,3 тыс. строк Rust и 76 тестов. Это примерно четверть поверхности оригинала.
+
+Главное, чего не хватает для поведения «как оригинал»:
+
+1. Контекст первого сообщения: environment, `AGENTS.md`/`CLAUDE.md`, skills, MCP. У нас первое сообщение — только системный промпт и задача.
+2. Статусная строка после хода (turn, context, tokens, cost, elapsed), которую видит модель.
+3. Провайдеры: Responses, Anthropic, Copilot, Bedrock/Azure/Vertex; у нас только `openai-chat`.
+4. MCP, ACP, skills, пользовательские команды, hooks, trust — нет.
+5. Веб-интерфейс, desktop, workbench (файлы, git, терминалы) — нет.
+6. TUI-команды и клавиши: 21 команда и 4+ клавиши, включая `Ctrl-V`, `Ctrl-Z`, `Esc Esc`, `!`-команды.
+7. Экспорт, статистика, gc, trace, fork, rename, удаление сессий.
+
+## Важное ограничение
+
+Оригинал не запускается на Windows нативно: `freehand` завершается сообщением «Freehand does not run natively on Windows yet (it requires POSIX bash)». Паритет W1 проверялся через WSL (фикстура `tests/parity/python.jsonl`, версия 0.1.3). Наш порт сознательно меняет среду: PowerShell 7 + Job Object вместо `bash -lc`; это требование порта, а не расхождение поведения модели.
+
+## Сводка по группам
+
+| Группа | Оригинал | У нас | Статус |
+|---|---|---|---|
+| Цикл, инструмент, транскрипт | один `bash`, правки транскрипта между ходами, отмена | `shell`/PowerShell, правки между ходами, отмена, Job Object | частично: нет статусной строки, изображений, retry |
+| Контекст первого сообщения | environment + AGENTS/CLAUDE + skills + MCP | только system prompt + задача | нет |
+| Метр, стоимость, лимиты | токены, cached, cost, context window, max_cost | usage, шкала, `--context-window`; без cost/cached/лимитов | частично |
+| Сессии | create/resume/fork/rename/export/rm/stats/gc | create/resume/import/undo | частично |
+| TUI | 20 клавиш, 25 слэш-команд, `!`/`@` | основные клавиши, 4 команды | частично |
+| CLI | 15 подкоманд, `-c`/`--resume`/`--fork`/`--effort` | 4 подкоманды (doctor, sessions, plan, undo) | частично |
+| Провайдеры и вход | Responses, Chat, Anthropic, Copilot + Bedrock/Azure/Vertex; OAuth/ключи | только Chat + ключ из env | частично |
+| MCP | `freehand mcp`, серверы из конфига, tools/call | нет | нет |
+| ACP | ACP v1 over stdio | нет | нет |
+| Skills, команды, hooks, trust | SKILL.md, `/NAME`, `~/.freehand/commands`, pre/post hooks, trust | нет | нет |
+| Web, desktop, workbench | HTTP+SSE UI, Electron, файлы/git/PTY | нет | нет |
+| Экспорт, stats, gc, trace | HTML/Markdown, токены, очистка, trace запросов | нет | нет |
+| Сборка и обновление | uv/pip, install.sh, desktop installers, `update` | ZIP + скрипт | частично |
+
+## CLI: что есть и чего нет
+
+Оригинал (`freehand --help`): `login, logout, status, models, sessions, trace, skills, mcp, acp, web, stats, doctor, gc, update, check` — 15 подкоманд.
+У нас: `doctor`, `sessions`, `plan`, `undo` — 4; `plan` и `undo` — наши дополнения.
+
+| Есть у нас | Чего нет |
+|---|---|
+| `fh -p`, `--json`, `--provider openai-chat` | `login`, `logout`, `status`, `check` |
+| `--api-base`, `--model`, `--api-key-env` | `models`, каталог моделей, цены, окна контекста |
+| `--session` (alias `--resume`), `--no-session` | `-c` (последняя сессия), `--fork`, `--effort`, `-p -` (stdin) |
+| `sessions list/show/import` | `sessions export/rm`, `--all`, `--limit` |
+| `doctor`, `undo` | `trace`, `stats`, `gc`, `skills`, `mcp`, `acp`, `web`, `update` |
+
+## TUI: клавиши и команды
+
+Клавиши оригинала: Enter, ↑/↓, Ctrl-R, Ctrl-F, Alt-↑/↓ (Ctrl-↑/↓), End, Alt-P, Ctrl-L, Alt+Enter/Ctrl-J, Ctrl-G/Ctrl-X Ctrl-E, Ctrl-Z, Esc/Ctrl-C, Esc Esc, Ctrl-V, Ctrl-O, PgUp/PgDn, Ctrl-D, `?`.
+У нас есть большинство базовых, но нет:
+
+| Нет | Что делает в оригинале |
+|---|---|
+| `Ctrl-V` | вставить изображение или перетащить файл |
+| `Ctrl-Z` | suspend в shell, `fg` возвращает |
+| `Ctrl-X Ctrl-E` | второй вход в редактор |
+| `Esc Esc` | очистить ввод или rewind к сообщению |
+| `↑` на пустом вводе во время хода | отозвать последнее сообщение из очереди |
+| `n`/`N` в `Ctrl-F` | следующее/предыдущее совпадение |
+| `Alt-P` как picker | у нас только подстановка `/model ` |
+
+Команды: у оригинала 25 (`/model`, `/effort`, `/thinking`, `/theme`, `/resume`, `/init`, `/review`, `/context`, `/skills`, `/diff`, `/undo`, `/copy`, `/fork`, `/vim`, `/mouse`, `/export`, `/status`, `/usage`, `/new`, `/rename`, `/mcp`, `/login`, `/logout`, `/help`, `/quit`).
+У нас 4: `/quit`, `/exit`, `/help`, `/model`. Также нет `!`/`!!`, `@`-файлов, автодополнения и пользовательских команд.
+
+## Модельный контекст: самый важный разрыв
+
+Оригинал перед первым сообщением собирает `<context>`:
+
+- `<environment>`: cwd, ОС, shell, дата, git root;
+- `<user_instructions>`: `$FREEHAND_HOME/AGENTS.md`;
+- `<project_instructions>`: `AGENTS.md` от корня репозитория до cwd (или `CLAUDE.md`);
+- `<skills>`: имя, описание и путь каждой skill;
+- MCP-нота, если настроены серверы.
+
+У нас этого нет: `fh-core` отправляет system prompt и задачу, поэтому модель не знает про `AGENTS.md`, skills и MCP. Это меняет поведение сильнее, чем любая клавиша TUI.
+
+Также оригинал после каждого хода добавляет в транскрипт статусную строку:
+`[harness] turn N | context X tokens | total in ... out ... | $... | ... min elapsed`.
+У нас есть usage в метре TUI, но модель этой строки не видит.
+
+## Что уже паритетно
+
+| Что | Подтверждение |
+|---|---|
+| Цикл `turn_started → tool_start → tool_end → text → result` на mock | `tests/parity`, фикстура 0.1.3, `compare.js` |
+| `shell` вместо `bash` и Job Object на Windows | `fh-shell`, отдельные тесты; осознанное отличие порта |
+| Сессии, атомарная запись, resume, undo, импорт Python-сессии | W2, `13, 8 тестов store |
+| TUI: лента веток, две линии, шкала, снимки 80/120/160, ru/en, ASCII | W3, 40 тестов TUI |
+| Поиск `Ctrl-R`/`Ctrl-F`, переходы, редактор, очередь, кэш | W3, живые прогоны |
+| `usage`, шкала, `--context-window`, `/model`, запись токенов | W4-срез, 76 тестов |
+
+## Приоритеты, чтобы догонять
+
+| Приоритет | Работа | Оценка |
+|---|---|---|
+| P0 | `<context>` (environment, AGENTS/CLAUDE, skills, MCP), статусная строка, Responses + retry, изображения | 3–5 дней |
+| P1 | Остальные клавиши и 21 слэш-команда, `!`, `@`, fork/export/stats, `-c` | 5–7 дней |
+| P2 | MCP, ACP, skills, пользовательские команды, hooks, trust | 8–12 дней |
+| P3 | Web (HTTP+SSE), workbench (файлы/git/PTY), desktop | 30–45 дней |
+
+Итого по PLAN — примерно 50–70 дней оставшейся работы, а не одна итерация. Ближайший разумный шаг — P0: без контекста первого сообщения и статусной строки порт не ведёт себя как оригинал, даже если TUI станет идеальным.
+
+## Как перепроверить
+
+```powershell
+uv run --project upstream freehand --help          # 15 подкоманд
+& .\target\release\fh.exe --help                    # 4 подкоманды
+uv run --project upstream freehand --version        # 0.1.3
+Get-ChildItem upstream\tests -Filter test_*.py | Measure-Object
+```
+
+Ограничение: живой прогон оригинала на этой машине невозможен (POSIX bash); сравнение поведения — через WSL и фикстуру `tests/parity`. Статический аудит не доказывает эквивалентность, он фиксирует разрыв поверхности.

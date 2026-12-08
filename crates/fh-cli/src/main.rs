@@ -408,7 +408,7 @@ fn plan(lang: Lang) {
         ("plan.w1", 0),
         ("plan.w2", 0),
         ("plan.w3", 1),
-        ("plan.w4", 2),
+        ("plan.w4", 1),
         ("plan.w5", 2),
         ("plan.w6", 2),
         ("plan.w7", 2),
