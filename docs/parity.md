@@ -43,15 +43,15 @@
 ## CLI: что есть и чего нет
 
 Оригинал (`freehand --help`): `login, logout, status, models, sessions, trace, skills, mcp, acp, web, stats, doctor, gc, update, check` — 15 подкоманд.
-У нас: `doctor`, `models`, `status`, `skills`, `stats`, `mcp`, `sessions`, `plan`, `undo` — 9 верхних подкоманд; `plan` и `undo` — наши дополнения.
+У нас: `doctor`, `models`, `status`, `skills`, `stats`, `check`, `mcp`, `sessions`, `plan`, `undo` — 10 верхних подкоманд; `plan` и `undo` — наши дополнения.
 
 | Есть у нас | Чего нет |
 |---|---|
-| `fh -p`, `--json`, Chat + Anthropic | `login`, `logout`, `check` |
+| `fh -p`, `--json`, Chat + Anthropic, `check` | `login`, `logout` |
 | `models.json`, `default-model.json`, `--api-base`, `--model`, `--api-key-env` | цены, выбор модели в TUI, `models --sync` |
 | `--session` (alias `--resume`), `--no-session` | `-c` (последняя сессия), `--fork`, `--effort`, `-p -` (stdin) |
-| `sessions list/show/import` | `sessions export/rm`, `--all`, `--limit` |
-| `doctor`, `undo`, `models`, `status`, `skills`, `stats`, `mcp list/tools/call` | `trace`, `gc`, `acp`, `web`, `update` |
+| `sessions list/show/import/export/rm` | `--all`, `--limit` |
+| `doctor`, `undo`, `models`, `status`, `skills`, `stats`, `check`, `sessions export/rm`, `mcp list/tools/call` | `trace`, `gc`, `acp`, `web`, `update` |
 
 ## TUI: клавиши и команды
 
@@ -68,7 +68,7 @@
 | `Alt-P` как picker | у нас только подстановка `/model ` |
 
 Команды: у оригинала 25 (`/model`, `/effort`, `/thinking`, `/theme`, `/resume`, `/init`, `/review`, `/context`, `/skills`, `/diff`, `/undo`, `/copy`, `/fork`, `/vim`, `/mouse`, `/export`, `/status`, `/usage`, `/new`, `/rename`, `/mcp`, `/login`, `/logout`, `/help`, `/quit`).
-У нас 12: `/quit`, `/exit`, `/help`, `/model`, `/trust`, `/elevate`, `/status`, `/usage`, `/mcp`, `/skills`, `/copy`, `/diff`. Также нет `!`/`!!`, `@`-файлов, автодополнения и пользовательских команд.
+У нас 17: `/quit`, `/exit`, `/help`, `/model`, `/trust`, `/elevate`, `/status`, `/usage`, `/mcp`, `/skills`, `/copy`, `/diff`, `/init`, `/review`, `/context`, `/theme`, `/mouse`. Также нет `!`/`!!`, `@`-файлов, автодополнения и пользовательских команд.
 
 ## Модельный контекст: самый важный разрыв
 

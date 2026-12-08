@@ -10,6 +10,9 @@ fh doctor
 fh status
 fh skills
 fh stats
+fh check
+fh sessions export <id>
+fh sessions rm <id> --yes
 fh
 
 Для шкалы контекста укажите окно модели:
@@ -91,6 +94,11 @@ flowchart TB
 | `/usage` | расход токенов текущего хода |
 | `/mcp` | MCP-серверы из mcp.json |
 | `/skills` | skills, которые видит модель |
+| `/init` | попросить модель создать `AGENTS.md` |
+| `/review` | ревью незакоммиченных изменений |
+| `/context` | открыть `AGENTS.md` в редакторе |
+| `/theme` | переключить цветную/бесцветную тему |
+| `/mouse` | включить/выключить захват мыши |
 | `/copy` | скопировать последний ответ |
 | `/diff` | git diff --stat |
 

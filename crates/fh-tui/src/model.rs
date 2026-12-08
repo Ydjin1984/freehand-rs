@@ -375,6 +375,8 @@ pub struct App {
     pub mcp: Vec<String>,
     /// Skills, которые видит модель.
     pub skills: Vec<String>,
+    /// Захват мыши включён.
+    pub mouse: bool,
     /// Последний ответ модели.
     pub last_answer: Option<String>,
     /// Начало сеанса (для анимации модели).
@@ -432,6 +434,7 @@ impl App {
             feed_y: 0,
             mcp: Vec::new(),
             skills: Vec::new(),
+            mouse: true,
             last_answer: None,
             started: Instant::now(),
             last_ctrl_c: None,
@@ -755,6 +758,11 @@ impl App {
     /// Взять следующее сообщение из очереди.
     pub fn pop_queued(&mut self) -> Option<String> {
         self.queued.pop_front()
+    }
+
+    /// Забрать последнее сообщение из очереди.
+    pub fn withdraw_queued(&mut self) -> Option<String> {
+        self.queued.pop_back()
     }
 
     /// Сколько сообщений ждёт.

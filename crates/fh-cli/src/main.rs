@@ -126,6 +126,8 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Живая проверка провайдера крошечным запросом
+    Check,
     /// MCP-серверы из mcp.json
     Mcp {
         /// Действие
@@ -204,6 +206,22 @@ enum SessionsCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Экспортировать сессию в Markdown
+    Export {
+        /// Идентификатор или его префикс
+        id: String,
+        /// Файл (по умолчанию stdout)
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Удалить сессию
+    Remove {
+        /// Идентификатор или его префикс
+        id: String,
+        /// Подтвердить удаление
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 fn main() {
@@ -249,6 +267,7 @@ fn main() {
         (Some(Cmd::Status), _) => status_command(lang, &cli),
         (Some(Cmd::Skills), _) => skills_command(lang, &cli),
         (Some(Cmd::Stats { json }), _) => stats_command(*json),
+        (Some(Cmd::Check), _) => std::process::exit(check_command(lang, &cli)),
         (Some(Cmd::Mcp { action }), _) => {
             let code = match action {
                 McpCmd::List => mcp_list(lang),
@@ -302,13 +321,18 @@ fn print_help(lang: Lang) {
                 "  status   Состояние: модель, провайдер, каталог, доверие, MCP
   skills   Skills, которые видит модель
   stats [--json]  Расход токенов по сессиям
+  check    Живая проверка провайдера
   mcp list  MCP-серверы из mcp.json"
             );
             println!("  mcp tools <сервер> [инструмент]  инструменты и схема");
             println!("  mcp call <сервер> <инструмент> '<json>'  вызвать инструмент");
             println!("  sessions list            Список сессий");
             println!("  sessions show <id>       Показать сессию и последние сообщения");
-            println!("  sessions import <id>     Импортировать копию Python-сессии");
+            println!(
+                "  sessions import <id>     Импортировать копию Python-сессии
+  sessions export <id>     Экспорт в Markdown
+  sessions rm <id> --yes   Удалить сессию"
+            );
             println!("  undo [--list]            Отменить последний ход");
             println!();
             println!("Опции запуска задачи:");
@@ -350,13 +374,16 @@ fn print_help(lang: Lang) {
                 "  status   Model, provider, folder, trust, MCP
   skills   Skills the model sees here
   stats [--json]  Token use per session
+  check    Live provider check
   mcp list  MCP servers from mcp.json"
             );
             println!("  mcp tools <server> [tool]  tools and schema");
             println!("  mcp call <server> <tool> '<json>'  call a tool");
             println!("  sessions list            List sessions");
             println!("  sessions show <id>       Show a session and its last messages");
-            println!("  sessions import <id>     Import a copy of a Python session");
+            println!(
+                "  sessions import <id>     Import a copy of a Python session\n  sessions export <id>     Export as Markdown\n  sessions rm <id> --yes   Delete a session"
+            );
             println!("  undo [--list]            Undo the last turn");
             println!();
             println!("Task options:");
@@ -1137,6 +1164,67 @@ fn sessions_cmd(lang: Lang, action: &SessionsCmd) -> i32 {
                 2
             }
         },
+        SessionsCmd::Export { id, out } => match store.read(id) {
+            Ok((row, messages)) => {
+                let title = if row.title.is_empty() {
+                    row.id.clone()
+                } else {
+                    row.title.clone()
+                };
+                let mut text = format!("# {title}\n\n");
+                for message in &messages {
+                    let role = message
+                        .get("role")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or("?");
+                    let body = message_text(message);
+                    if body.is_empty() {
+                        continue;
+                    }
+                    text.push_str(&format!("## {}\n\n{}\n\n", role_label(lang, role), body));
+                }
+                match out {
+                    Some(path) => {
+                        if let Err(err) = std::fs::write(path, text) {
+                            eprintln!("{err}");
+                            return 2;
+                        }
+                        0
+                    }
+                    None => {
+                        print!("{text}");
+                        0
+                    }
+                }
+            }
+            Err(err) => {
+                eprintln!("{err}");
+                2
+            }
+        },
+        SessionsCmd::Remove { id, yes } => {
+            if !*yes {
+                eprintln!("{}", tr(lang, "sessions.remove.confirm"));
+                return 2;
+            }
+            match store.open(id) {
+                Ok(session) => {
+                    let dir = session.dir().to_path_buf();
+                    drop(session);
+                    match std::fs::remove_dir_all(&dir) {
+                        Ok(()) => 0,
+                        Err(err) => {
+                            eprintln!("{err}");
+                            2
+                        }
+                    }
+                }
+                Err(err) => {
+                    eprintln!("{err}");
+                    2
+                }
+            }
+        }
         SessionsCmd::Import { id, from, json } => match store.import_python(id, from.as_deref()) {
             Ok(report) => {
                 if *json {
@@ -1305,6 +1393,74 @@ fn clip(text: &str, limit: usize) -> String {
         out.push('…');
     }
     out
+}
+
+fn check_command(lang: Lang, cli: &Cli) -> i32 {
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(err) => {
+            eprintln!("runtime: {err}");
+            return 5;
+        }
+    };
+    runtime.block_on(check_async(lang, cli))
+}
+
+async fn check_async(lang: Lang, cli: &Cli) -> i32 {
+    let cwd = cli
+        .cwd
+        .clone()
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let workspace = Workspace::discover(&cwd);
+    let Some(resolved) = workspace.resolve(
+        cli.model.as_deref(),
+        cli.api_base.as_deref(),
+        cli.api_key_env.as_deref(),
+    ) else {
+        eprintln!("{}", tr(lang, "check.no_model"));
+        return 2;
+    };
+    let client = ChatClient::with_api(
+        &resolved.api,
+        resolved.base_url.clone(),
+        resolved.model.clone(),
+        resolved.api_key.clone(),
+    );
+    let messages = vec![json!({"role": "user", "content": "Reply with OK only."})];
+    let mut rx = match client.stream(&messages, &[]).await {
+        Ok(rx) => rx,
+        Err(err) => {
+            eprintln!("{}: {err}", tr(lang, "check.failed"));
+            return 2;
+        }
+    };
+    let mut text = String::new();
+    while let Some(item) = rx.recv().await {
+        match item {
+            Ok(fh_providers::Delta::Text(part)) => text.push_str(&part),
+            Ok(fh_providers::Delta::Finish(_)) => break,
+            Ok(_) => {}
+            Err(err) => {
+                eprintln!("{}: {err}", tr(lang, "check.failed"));
+                return 2;
+            }
+        }
+    }
+    if text.trim().is_empty() {
+        eprintln!("{}", tr(lang, "check.empty"));
+        return 2;
+    }
+    println!(
+        "{}: {} / {} — {}",
+        tr(lang, "check.ok"),
+        resolved.provider,
+        resolved.model,
+        text.trim()
+    );
+    0
 }
 
 fn status_command(lang: Lang, cli: &Cli) {

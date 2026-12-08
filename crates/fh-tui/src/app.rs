@@ -64,7 +64,7 @@ enum UiEvent {
 
 /// Запустить TUI до выхода.
 pub async fn run(options: TuiOptions) -> Result<(), String> {
-    let theme = Theme {
+    let mut theme = Theme {
         color: options.color,
         ascii: options.ascii,
     };
@@ -153,6 +153,43 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
                                 }
                                 terminal = ratatui::init();
                                 let _ = terminal.clear();
+                            }
+                            Action::Prompt(prompt) => {
+                                if app.running {
+                                    app.queue(prompt);
+                                } else {
+                                    app.input.clear();
+                                    cancel = start_turn(&mut app, &options, &tx, prompt);
+                                }
+                            }
+                            Action::Context => {
+                                ratatui::restore();
+                                if let Err(err) = edit_context(&mut app) {
+                                    app.note = Some(err);
+                                }
+                                terminal = ratatui::init();
+                                let _ = terminal.clear();
+                            }
+                            Action::Theme => {
+                                theme.color = !theme.color;
+                                app.note = Some(if theme.color {
+                                    "Тема: цветная".to_string()
+                                } else {
+                                    "Тема: без цвета".to_string()
+                                });
+                            }
+                            Action::Mouse => {
+                                app.mouse = !app.mouse;
+                                if app.mouse {
+                                    let _ = execute!(std::io::stdout(), EnableMouseCapture);
+                                } else {
+                                    let _ = execute!(std::io::stdout(), DisableMouseCapture);
+                                }
+                                app.note = Some(if app.mouse {
+                                    "Мышь: захват включён".to_string()
+                                } else {
+                                    "Мышь: захват выключен".to_string()
+                                });
                             }
                             Action::Trust => {
                                 let mut config = fh_store::Config::load();
@@ -261,6 +298,10 @@ enum Action {
     Editor,
     Trust,
     Elevate,
+    Prompt(&'static str),
+    Context,
+    Theme,
+    Mouse,
 }
 
 fn handle_key(app: &mut App, key: KeyEvent) -> Action {
@@ -365,6 +406,7 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
                 app.menu = None;
                 let no_args = [
                     "help", "quit", "exit", "status", "usage", "mcp", "skills", "copy", "diff",
+                    "init", "review", "context", "theme", "mouse",
                 ];
                 if no_args.contains(&command.as_str()) {
                     app.input.set(&format!("/{command}"));
@@ -523,6 +565,12 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
             app.jump_branch(1);
             Action::None
         }
+        KeyCode::Up if app.running && app.input.is_empty() => {
+            if let Some(prompt) = app.withdraw_queued() {
+                app.input.set(&prompt);
+            }
+            Action::None
+        }
         KeyCode::Up => {
             app.history_prev();
             Action::None
@@ -673,6 +721,10 @@ fn open_path(path: &PathBuf) {
         let _ = std::process::Command::new("xdg-open").arg(path).status();
     }
 }
+
+const INIT_PROMPT: &str = "Explore this repository and write AGENTS.md at its root: purpose, architecture, entry points, build/test/lint commands, conventions and safety rules. Keep it concise and factual. Use the shell tool to inspect the files and write the file.";
+
+const REVIEW_PROMPT: &str = "Review the uncommitted changes in this repository. Inspect git diff and the affected files, then report correctness bugs, regressions, missing tests and risky changes, with file:line references. Do not change files unless asked.";
 
 fn ctrl_c(app: &mut App) -> Action {
     let now = std::time::Instant::now();
@@ -858,6 +910,11 @@ fn slash_command(app: &mut App) -> Action {
             app.note = Some(git_diff(&cwd, app.lang));
             Action::None
         }
+        "init" => Action::Prompt(INIT_PROMPT),
+        "review" => Action::Prompt(REVIEW_PROMPT),
+        "context" => Action::Context,
+        "theme" => Action::Theme,
+        "mouse" => Action::Mouse,
         other => {
             let known = menu_items(app.lang)
                 .iter()
@@ -1017,6 +1074,29 @@ fn edit_message(app: &mut App) -> Result<(), String> {
         return Err(format!("{}: {status}", tr(app.lang, "tui.editor.failed")));
     }
     app.input.set(&normalize_edited(&text));
+    Ok(())
+}
+
+fn edit_context(app: &mut App) -> Result<(), String> {
+    let path = PathBuf::from(&app.cwd).join("AGENTS.md");
+    if !path.exists() {
+        std::fs::write(&path, "# AGENTS.md\n\n")
+            .map_err(|err| format!("{}: {err}", tr(app.lang, "tui.editor.failed")))?;
+    }
+    let (program, args) = editor_command();
+    let mut command = if cfg!(windows) && is_script(&program) {
+        let mut command = std::process::Command::new("cmd");
+        command.arg("/C").arg(&program);
+        command
+    } else {
+        std::process::Command::new(&program)
+    };
+    command
+        .args(&args)
+        .arg(&path)
+        .status()
+        .map_err(|err| format!("{} {program}: {err}", tr(app.lang, "tui.editor.failed")))?;
+    app.note = Some(format!("Контекст: {}", path.display()));
     Ok(())
 }
 
@@ -1211,6 +1291,15 @@ mod tests {
         app.queue("следующее");
         assert_eq!(app.queued_len(), 1);
         assert_eq!(app.pop_queued().as_deref(), Some("следующее"));
+        assert_eq!(app.queued_len(), 0);
+
+        app.queue("в очереди");
+        app.input.clear();
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Up, KeyModifiers::NONE)),
+            Action::None
+        );
+        assert_eq!(app.input.text(), "в очереди");
         assert_eq!(app.queued_len(), 0);
     }
 

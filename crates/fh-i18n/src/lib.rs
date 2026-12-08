@@ -469,6 +469,31 @@ pub const CATALOG: &[Entry] = &[
         en: "Not implemented yet",
     },
     Entry {
+        key: "sessions.remove.confirm",
+        ru: "Подтверди удаление: fh sessions rm <id> --yes",
+        en: "Confirm deletion: fh sessions rm <id> --yes",
+    },
+    Entry {
+        key: "check.no_model",
+        ru: "Модель не настроена",
+        en: "Model is not configured",
+    },
+    Entry {
+        key: "check.failed",
+        ru: "Проверка не прошла",
+        en: "Check failed",
+    },
+    Entry {
+        key: "check.empty",
+        ru: "Провайдер вернул пустой ответ",
+        en: "Provider returned an empty reply",
+    },
+    Entry {
+        key: "check.ok",
+        ru: "Провайдер отвечает",
+        en: "Provider responds",
+    },
+    Entry {
         key: "cli.skills.none",
         ru: "Skills не найдены.",
         en: "No skills found.",
