@@ -392,3 +392,40 @@ fn find_overlay() {
         &render_text(&mut app, 120, 24, Theme::default()),
     );
 }
+
+#[test]
+fn input_paths_and_paste_are_collapsed() {
+    let mut app = App::new(Lang::Ru, "model", "D:\\work");
+    app.input.set("C:\\Users\\lex66\\Pictures\\screenshot.png");
+    check(
+        "input_path",
+        &render_text(&mut app, 100, 10, Theme::default()),
+    );
+
+    let mut app = App::new(Lang::Ru, "model", "D:\\work");
+    app.input.set("первая\nвторая\nтретья");
+    check(
+        "input_paste",
+        &render_text(&mut app, 100, 10, Theme::default()),
+    );
+}
+
+#[test]
+fn menu_overlay() {
+    let mut app = App::new(Lang::Ru, "model", "D:\\work");
+    app.input.set("/m");
+    app.menu = Some(fh_tui::Menu::new(vec![
+        fh_tui::MenuItem {
+            command: "model".to_string(),
+            description: "сменить модель".to_string(),
+        },
+        fh_tui::MenuItem {
+            command: "mcp".to_string(),
+            description: "MCP-серверы".to_string(),
+        },
+    ]));
+    check(
+        "menu_overlay",
+        &render_text(&mut app, 100, 20, Theme::default()),
+    );
+}

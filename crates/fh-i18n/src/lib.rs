@@ -395,8 +395,8 @@ pub const CATALOG: &[Entry] = &[
     },
     Entry {
         key: "tui.help",
-        ru: "Enter — отправить\nEsc — отмена или очистка ввода\nCtrl-C — отмена, без хода — выход\nCtrl-D — выход\nCtrl-G — написать сообщение в редакторе, Ctrl-V — прикрепить изображение\nCtrl-O — полный вывод вызова\nCtrl-L — перерисовать экран\nPgUp / PgDn — прокрутка ленты\n↑ / ↓ — история ввода\nAlt+Enter / Ctrl-J — перенос строки\n? — эта справка\n/quit — выход, /help — справка\n/model <имя> — сменить модель\n/trust — доверие к папкам\n/elevate — перезапуск с UAC",
-        en: "Enter — send\nEsc — stop or clear the input\nCtrl-C — stop; when idle, quit\nCtrl-D — quit\nCtrl-G — write the message in an editor, Ctrl-V — attach an image\nCtrl-O — full tool output\nCtrl-L — redraw\nPgUp / PgDn — scroll the feed\n↑ / ↓ — input history\nAlt+Enter / Ctrl-J — new line\n? — this help\n/quit — quit, /help — help\n/model <name> — switch model\n/trust — folder trust\n/elevate — relaunch with UAC",
+        ru: "Enter — отправить\nEsc — отмена или очистка ввода\nCtrl-C — отмена, без хода — выход\nCtrl-D — выход\nCtrl-G — написать сообщение в редакторе, Ctrl-V — вставить изображение или текст\nCtrl-O — полный вывод вызова\nCtrl-L — перерисовать экран\nPgUp / PgDn — прокрутка ленты\n↑ / ↓ — история ввода\nAlt+Enter / Ctrl-J — перенос строки\n? — эта справка\n/quit — выход, /help — справка\n/model <имя> — сменить модель\n/trust — доверие к папкам\n/elevate — перезапуск с UAC",
+        en: "Enter — send\nEsc — stop or clear the input\nCtrl-C — stop; when idle, quit\nCtrl-D — quit\nCtrl-G — write the message in an editor, Ctrl-V — paste an image or text\nCtrl-O — full tool output\nCtrl-L — redraw\nPgUp / PgDn — scroll the feed\n↑ / ↓ — input history\nAlt+Enter / Ctrl-J — new line\n? — this help\n/quit — quit, /help — help\n/model <name> — switch model\n/trust — folder trust\n/elevate — relaunch with UAC",
     },
     Entry {
         key: "tui.editor.failed",
@@ -452,6 +452,51 @@ pub const CATALOG: &[Entry] = &[
         key: "tui.image.failed",
         ru: "Не удалось вставить изображение",
         en: "Could not paste the image",
+    },
+    Entry {
+        key: "tui.menu.title",
+        ru: "Команды",
+        en: "Commands",
+    },
+    Entry {
+        key: "tui.menu",
+        ru: "model — сменить модель\neffort — уровень reasoning\nthinking — режим thinking\ntheme — тема оформления\nresume — продолжить сессию\ninit — создать AGENTS.md\nreview — ревью изменений\ncontext — открыть контекст в редакторе\nskills — skills этой папки\ndiff — изменения файлов\nundo — отменить ход\ncopy — скопировать последний ответ\nfork — ветка сессии\nvim — vim-режим\nmouse — захват мыши\nexport — экспорт сессии\nstatus — модель, доверие, контекст\nusage — расход токенов\nnew — новая сессия\nrename — переименовать сессию\nmcp — MCP-серверы\nlogin — вход\nlogout — выход из аккаунта\nhelp — справка\nquit — выход",
+        en: "model — switch model\neffort — reasoning level\nthinking — thinking mode\ntheme — color theme\nresume — resume a session\ninit — write AGENTS.md\nreview — review changes\ncontext — edit the context\nskills — skills in this folder\ndiff — changed files\nundo — undo a turn\ncopy — copy the last reply\nfork — fork the session\nvim — vim mode\nmouse — mouse capture\nexport — export the session\nstatus — model, trust, context\nusage — token usage\nnew — new session\nrename — rename session\nmcp — MCP servers\nlogin — sign in\nlogout — sign out\nhelp — help\nquit — quit",
+    },
+    Entry {
+        key: "tui.command.not_implemented",
+        ru: "Пока не реализовано",
+        en: "Not implemented yet",
+    },
+    Entry {
+        key: "tui.status",
+        ru: "Состояние",
+        en: "Status",
+    },
+    Entry {
+        key: "tui.usage",
+        ru: "Расход",
+        en: "Usage",
+    },
+    Entry {
+        key: "tui.mcp.none",
+        ru: "MCP-серверы не настроены",
+        en: "No MCP servers configured",
+    },
+    Entry {
+        key: "tui.copy.ok",
+        ru: "Ответ скопирован",
+        en: "Reply copied",
+    },
+    Entry {
+        key: "tui.copy.fail",
+        ru: "Нечего копировать",
+        en: "Nothing to copy",
+    },
+    Entry {
+        key: "tui.diff.empty",
+        ru: "Изменений нет",
+        en: "No changes",
     },
     Entry {
         key: "tui.search",

@@ -5,8 +5,9 @@ use std::time::Duration;
 
 use base64::Engine;
 use crossterm::event::{
-    DisableBracketedPaste, EnableBracketedPaste, Event as TermEvent, EventStream, KeyCode,
-    KeyEvent, KeyEventKind, KeyModifiers,
+    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    Event as TermEvent, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton,
+    MouseEvent, MouseEventKind,
 };
 use crossterm::execute;
 use fh_core::{AgentConfig, Event, ImageInput, SeqEvent, ShellExecutor, UsageSink};
@@ -18,7 +19,7 @@ use futures_util::StreamExt;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::model::{App, Theme};
+use crate::model::{App, Menu, MenuItem, Theme};
 use crate::render::render;
 
 /// Настройки запуска TUI.
@@ -66,7 +67,7 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
         ascii: options.ascii,
     };
     let mut terminal = ratatui::init();
-    let _ = execute!(std::io::stdout(), EnableBracketedPaste);
+    let _ = execute!(std::io::stdout(), EnableBracketedPaste, EnableMouseCapture);
 
     let cwd = if options.session.info().cwd.trim().is_empty() {
         options.cwd.clone()
@@ -84,6 +85,11 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
     );
     app.context_window = options.context_window.filter(|window| *window > 0);
     app.trust = config.trust;
+    app.mcp = fh_store::Workspace::discover(&cwd)
+        .mcp
+        .into_iter()
+        .map(|server| server.name)
+        .collect();
     let (tx, mut rx) = mpsc::unbounded_channel::<UiEvent>();
     let mut events = EventStream::new();
     let mut tick = tokio::time::interval(Duration::from_millis(50));
@@ -153,6 +159,7 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
                         }
                     }
                     Some(Ok(TermEvent::Paste(text))) => app.input.insert_str(&text),
+                    Some(Ok(TermEvent::Mouse(mouse))) => handle_mouse(&mut app, mouse),
                     Some(Ok(_)) => {}
                     Some(Err(err)) => {
                         app.note = Some(err.to_string());
@@ -199,7 +206,11 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
     }
 
     ratatui::restore();
-    let _ = execute!(std::io::stdout(), DisableBracketedPaste);
+    let _ = execute!(
+        std::io::stdout(),
+        DisableBracketedPaste,
+        DisableMouseCapture
+    );
     Ok(())
 }
 
@@ -241,6 +252,7 @@ enum Action {
 fn handle_key(app: &mut App, key: KeyEvent) -> Action {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let alt = key.modifiers.contains(KeyModifiers::ALT);
+    let shift = key.modifiers.contains(KeyModifiers::SHIFT);
     if app.show_help {
         app.show_help = false;
         if key.code == KeyCode::Char('c') && ctrl {
@@ -272,6 +284,87 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
             }
             KeyCode::Char(ch) if !ctrl && !alt => {
                 app.search_push(ch);
+                return Action::None;
+            }
+            _ => return Action::None,
+        }
+    }
+    if app.menu.is_some() {
+        match key.code {
+            KeyCode::Esc => {
+                app.menu = None;
+                app.input.clear();
+                return Action::None;
+            }
+            KeyCode::Up => {
+                if let Some(menu) = &mut app.menu {
+                    let count = menu
+                        .filtered(app.input.text().trim_start_matches('/'))
+                        .len();
+                    if count > 0 {
+                        menu.index = menu.index.saturating_sub(1);
+                    }
+                }
+                return Action::None;
+            }
+            KeyCode::Down => {
+                if let Some(menu) = &mut app.menu {
+                    let count = menu
+                        .filtered(app.input.text().trim_start_matches('/'))
+                        .len();
+                    if count > 0 {
+                        menu.index = (menu.index + 1).min(count - 1);
+                    }
+                }
+                return Action::None;
+            }
+            KeyCode::Enter => {
+                let query = app.input.text().trim_start_matches('/').to_string();
+                let command = app
+                    .menu
+                    .as_ref()
+                    .and_then(|menu| menu.filtered(&query).get(menu.index).cloned())
+                    .map(|item| item.command.clone());
+                let Some(command) = command else {
+                    app.menu = None;
+                    return Action::None;
+                };
+                app.menu = None;
+                let no_args = [
+                    "help", "quit", "exit", "status", "usage", "mcp", "copy", "diff",
+                ];
+                if no_args.contains(&command.as_str()) {
+                    app.input.set(&format!("/{command}"));
+                    return slash_command(app);
+                }
+                app.input.set(&format!("/{command} "));
+                return Action::None;
+            }
+            KeyCode::Backspace => {
+                app.input.backspace();
+                if !app.input.text().starts_with('/') || app.input.text().is_empty() {
+                    app.menu = None;
+                } else if let Some(menu) = &mut app.menu {
+                    let count = menu
+                        .filtered(app.input.text().trim_start_matches('/'))
+                        .len();
+                    menu.index = menu.index.min(count.saturating_sub(1));
+                }
+                return Action::None;
+            }
+            KeyCode::Char(' ') => {
+                app.input.push(' ');
+                app.menu = None;
+                return Action::None;
+            }
+            KeyCode::Char(ch) if !ctrl && !alt => {
+                app.input.push(ch);
+                if let Some(menu) = &mut app.menu {
+                    let count = menu
+                        .filtered(app.input.text().trim_start_matches('/'))
+                        .len();
+                    menu.index = menu.index.min(count.saturating_sub(1));
+                }
                 return Action::None;
             }
             _ => return Action::None,
@@ -350,7 +443,7 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
         }
         KeyCode::Char('d') if ctrl => Action::Quit,
         KeyCode::Char('l') if ctrl => Action::Redraw,
-        KeyCode::Char('v') if ctrl => {
+        KeyCode::Char('v') if ctrl || alt => {
             paste_image(app);
             Action::None
         }
@@ -368,7 +461,7 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
             app.input.push('\n');
             Action::None
         }
-        KeyCode::Enter if alt => {
+        KeyCode::Enter if shift || alt => {
             app.input.push('\n');
             Action::None
         }
@@ -466,6 +559,11 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
             app.note = Some(tr(app.lang, "tui.model.usage").to_string());
             Action::None
         }
+        KeyCode::Char('/') if !ctrl && !alt && app.input.is_empty() => {
+            app.input.push('/');
+            app.menu = Some(Menu::new(menu_items(app.lang)));
+            Action::None
+        }
         KeyCode::Char('?') if !ctrl && !alt && app.input.is_empty() && !app.running => {
             app.show_help = true;
             Action::None
@@ -475,6 +573,115 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
             Action::None
         }
         _ => Action::None,
+    }
+}
+
+fn handle_mouse(app: &mut App, mouse: MouseEvent) {
+    match mouse.kind {
+        MouseEventKind::ScrollUp => app.page_up(3),
+        MouseEventKind::ScrollDown => app.page_down(3),
+        MouseEventKind::Down(MouseButton::Left) => {
+            let row = mouse.row.saturating_sub(app.feed_y) as usize;
+            if let Some(line) = app.last_visible.get(row) {
+                if let Some(path) = path_at(line, mouse.column as usize, &app.cwd) {
+                    open_path(&path);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn path_at(line: &str, column: usize, cwd: &str) -> Option<PathBuf> {
+    let chars: Vec<char> = line.chars().collect();
+    if column >= chars.len() {
+        return None;
+    }
+    let mut start = column;
+    while start > 0 && !chars[start - 1].is_whitespace() {
+        start -= 1;
+    }
+    let mut end = column;
+    while end < chars.len() && !chars[end].is_whitespace() {
+        end += 1;
+    }
+    let token: String = chars[start..end].iter().collect();
+    let token = token
+        .trim_matches(|ch: char| {
+            ch == '"' || ch == '\'' || ch == '(' || ch == ')' || ch == '[' || ch == ']'
+        })
+        .trim_end_matches([',', ';', '.'])
+        .to_string();
+    let token = match token.rsplit_once(':') {
+        Some((path, suffix)) if suffix.chars().all(|ch| ch.is_ascii_digit()) => path.to_string(),
+        _ => token,
+    };
+    if !crate::render::path_like(&token) {
+        return None;
+    }
+    let path = PathBuf::from(&token);
+    let path = if path.is_absolute() {
+        path
+    } else {
+        PathBuf::from(cwd).join(path)
+    };
+    path.exists().then_some(path)
+}
+
+fn open_path(path: &PathBuf) {
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", ""])
+            .arg(path)
+            .status();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(path).status();
+    }
+}
+
+fn menu_items(lang: Lang) -> Vec<MenuItem> {
+    tr(lang, "tui.menu")
+        .lines()
+        .filter_map(|line| {
+            line.split_once(" — ")
+                .map(|(command, description)| MenuItem {
+                    command: command.trim().to_string(),
+                    description: description.trim().to_string(),
+                })
+        })
+        .collect()
+}
+
+fn copy_text(text: &str) -> bool {
+    std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-Command",
+            "Set-Clipboard -Value $env:FH_COPY",
+        ])
+        .env("FH_COPY", text)
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+fn git_diff(cwd: &str, lang: Lang) -> String {
+    let output = std::process::Command::new("git")
+        .args(["-C", cwd, "diff", "--stat"])
+        .output();
+    match output {
+        Ok(output) if output.status.success() => {
+            let text = String::from_utf8_lossy(&output.stdout);
+            if text.trim().is_empty() {
+                tr(lang, "tui.diff.empty").to_string()
+            } else {
+                text.lines().take(8).collect::<Vec<_>>().join("\n")
+            }
+        }
+        _ => tr(lang, "tui.diff.empty").to_string(),
     }
 }
 
@@ -543,38 +750,100 @@ fn slash_command(app: &mut App) -> Action {
             app.show_help = true;
             Action::None
         }
-        other => {
+        "status" => {
             app.note = Some(format!(
-                "{}: /{}",
-                tr(app.lang, "tui.command.unknown"),
-                other
+                "{}: {} · {} · trust {} · ctx {} · img {}",
+                tr(app.lang, "tui.status"),
+                app.model,
+                app.cwd,
+                if app.trust == fh_store::Trust::Always {
+                    tr(app.lang, "tui.trust.always")
+                } else {
+                    tr(app.lang, "tui.trust.ask")
+                },
+                app.context_used
+                    .map(|used| used.to_string())
+                    .unwrap_or_else(|| "—".to_string()),
+                app.images.len()
             ));
+            Action::None
+        }
+        "usage" => {
+            app.note = Some(format!(
+                "{}: context {} · in {} out {}",
+                tr(app.lang, "tui.usage"),
+                app.context_used
+                    .map(|used| used.to_string())
+                    .unwrap_or_else(|| "—".to_string()),
+                app.turn_input,
+                app.turn_output
+            ));
+            Action::None
+        }
+        "mcp" => {
+            app.note = Some(if app.mcp.is_empty() {
+                tr(app.lang, "tui.mcp.none").to_string()
+            } else {
+                format!("MCP: {}", app.mcp.join(", "))
+            });
+            Action::None
+        }
+        "copy" => {
+            app.note = Some(match app.last_answer.as_deref() {
+                Some(text) if copy_text(text) => tr(app.lang, "tui.copy.ok").to_string(),
+                _ => tr(app.lang, "tui.copy.fail").to_string(),
+            });
+            Action::None
+        }
+        "diff" => {
+            let cwd = app.cwd.clone();
+            app.note = Some(git_diff(&cwd, app.lang));
+            Action::None
+        }
+        other => {
+            let known = menu_items(app.lang)
+                .iter()
+                .any(|item| item.command == other);
+            let label = if known {
+                tr(app.lang, "tui.command.not_implemented")
+            } else {
+                tr(app.lang, "tui.command.unknown")
+            };
+            app.note = Some(format!("{label}: /{other}"));
             Action::None
         }
     }
 }
 
 fn paste_image(app: &mut App) {
-    let path = std::env::temp_dir().join(format!("fh-clipboard-{}.png", std::process::id()));
-    let script = "Add-Type -AssemblyName System.Windows.Forms; $img=[System.Windows.Forms.Clipboard]::GetImage(); if ($img -eq $null) { exit 1 }; $img.Save($env:FH_IMG,[System.Drawing.Imaging.ImageFormat]::Png)";
-    let ok = std::process::Command::new("powershell")
+    let image = std::env::temp_dir().join(format!("fh-clipboard-{}.png", std::process::id()));
+    let text_file = std::env::temp_dir().join(format!("fh-clipboard-{}.txt", std::process::id()));
+    let script = "Add-Type -AssemblyName System.Windows.Forms; $img=[System.Windows.Forms.Clipboard]::GetImage(); if ($img -ne $null) { $img.Save($env:FH_IMG,[System.Drawing.Imaging.ImageFormat]::Png); exit 0 }; $text=[System.Windows.Forms.Clipboard]::GetText(); if ($text) { [IO.File]::WriteAllText($env:FH_TXT,$text); exit 2 }; $files=[System.Windows.Forms.Clipboard]::GetFileDropList(); if ($files -and $files.Count -gt 0) { [IO.File]::WriteAllText($env:FH_TXT, ($files -join [Environment]::NewLine)); exit 2 }; exit 1";
+    let status = std::process::Command::new("powershell")
         .args(["-STA", "-NoProfile", "-Command", script])
-        .env("FH_IMG", &path)
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false);
-    if !ok {
+        .env("FH_IMG", &image)
+        .env("FH_TXT", &text_file)
+        .status();
+    let code = status.ok().and_then(|status| status.code());
+    if code == Some(2) {
+        if let Ok(text) = std::fs::read_to_string(&text_file) {
+            app.input.insert_str(&text);
+        }
+        let _ = std::fs::remove_file(&text_file);
+        return;
+    }
+    if code != Some(0) {
         app.note = Some(tr(app.lang, "tui.image.failed").to_string());
         return;
     }
-    let bytes = match std::fs::read(&path) {
+    let bytes = match std::fs::read(&image) {
         Ok(bytes) => bytes,
         Err(_) => {
             app.note = Some(tr(app.lang, "tui.image.failed").to_string());
             return;
         }
     };
-    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(&image);
     if bytes.len() > 4_000_000 {
         app.note = Some(tr(app.lang, "tui.image.failed").to_string());
         return;
@@ -1052,5 +1321,34 @@ mod tests {
             handle_key(&mut app, key(KeyCode::Enter, KeyModifiers::NONE)),
             Action::Elevate
         );
+    }
+
+    #[test]
+    fn shift_enter_inserts_a_newline() {
+        let mut app = App::new(Lang::Ru, "m", "c");
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Enter, KeyModifiers::SHIFT)),
+            Action::None
+        );
+        assert!(app.input.text().contains('\n'));
+    }
+
+    #[test]
+    fn slash_opens_menu_and_selects_a_command() {
+        let mut app = App::new(Lang::Ru, "m", "c");
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Char('/'), KeyModifiers::NONE)),
+            Action::None
+        );
+        assert!(app.menu.is_some());
+        for ch in "mod".chars() {
+            handle_key(&mut app, key(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Enter, KeyModifiers::NONE)),
+            Action::None
+        );
+        assert!(app.menu.is_none());
+        assert_eq!(app.input.text(), "/model ");
     }
 }

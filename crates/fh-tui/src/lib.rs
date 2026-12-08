@@ -9,7 +9,7 @@ mod render;
 
 pub use app::{run, TuiOptions};
 pub use model::{
-    duration_text, output_text, percent_text, plural_lines, App, Branch, Entry, Theme, ToolDone,
-    ToolView,
+    duration_text, output_text, percent_text, plural_lines, App, Branch, Entry, Menu, MenuItem,
+    Theme, ToolDone, ToolView,
 };
 pub use render::{render, render_at};

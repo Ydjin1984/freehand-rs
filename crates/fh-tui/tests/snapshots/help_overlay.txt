@@ -9,7 +9,7 @@ FreeHand  D:\FreeHand_Rust  ·  pwsh
 ├─ ! shell  Get-P│Esc — отмена или очистка ввода                                                      │
 │   stderr  NoPro│Ctrl-C — отмена, без хода — выход                                                   │
 │           secon│Ctrl-D — выход                                                                      │
-└─ FreeHand: Проц│Ctrl-G — написать сообщение в редакторе, Ctrl-V — прикрепить изображение            │
+└─ FreeHand: Проц│Ctrl-G — написать сообщение в редакторе, Ctrl-V — вставить изображение или текст    │
                  │Ctrl-O — полный вывод вызова                                                        │
                  │Ctrl-L — перерисовать экран                                                         │
                  │PgUp / PgDn — прокрутка ленты                                                       │

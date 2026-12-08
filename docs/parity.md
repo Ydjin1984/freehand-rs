@@ -6,7 +6,7 @@
 ## Короткий ответ
 
 Полного паритета нет. Из 13 крупных групп ни одна не закрыта полностью: 10 частично, 3 не начаты.
-По объёму: оригинал — ~19,4 тыс. строк Python + ~12,6 тыс. JavaScript, 147 тестовых файлов и 1315 тестовых функций; порт — ~8,3 тыс. строк Rust и 95 тестов. Это примерно четверть поверхности оригинала.
+По объёму: оригинал — ~19,4 тыс. строк Python + ~12,6 тыс. JavaScript, 147 тестовых файлов и 1315 тестовых функций; порт — ~8,3 тыс. строк Rust и 100 тестов. Это примерно четверть поверхности оригинала.
 
 Главное, чего не хватает для поведения «как оригинал»:
 
@@ -68,7 +68,7 @@
 | `Alt-P` как picker | у нас только подстановка `/model ` |
 
 Команды: у оригинала 25 (`/model`, `/effort`, `/thinking`, `/theme`, `/resume`, `/init`, `/review`, `/context`, `/skills`, `/diff`, `/undo`, `/copy`, `/fork`, `/vim`, `/mouse`, `/export`, `/status`, `/usage`, `/new`, `/rename`, `/mcp`, `/login`, `/logout`, `/help`, `/quit`).
-У нас 6: `/quit`, `/exit`, `/help`, `/model`, `/trust`, `/elevate`. Также нет `!`/`!!`, `@`-файлов, автодополнения и пользовательских команд.
+У нас 11: `/quit`, `/exit`, `/help`, `/model`, `/trust`, `/elevate`, `/status`, `/usage`, `/mcp`, `/copy`, `/diff`. Также нет `!`/`!!`, `@`-файлов, автодополнения и пользовательских команд.
 
 ## Модельный контекст: самый важный разрыв
 
@@ -80,11 +80,7 @@
 - `<skills>`: имя, описание и путь каждой skill;
 - MCP-нота, если настроены серверы.
 
-У нас этого нет: `fh-core` отправляет system prompt и задачу, поэтому модель не знает про `AGENTS.md`, skills и MCP. Это меняет поведение сильнее, чем любая клавиша TUI.
-
-Также оригинал после каждого хода добавляет в транскрипт статусную строку:
-`[harness] turn N | context X tokens | total in ... out ... | $... | ... min elapsed`.
-У нас есть usage в метре TUI, но модель этой строки не видит.
+У нас `<context>` собирается: environment, пользовательский и проектные `AGENTS.md`/`CLAUDE.md`, `<skills>` и `<mcp>` для HTTP-серверов. После каждого хода в транскрипт добавляется `[harness] turn N | context ... tokens | total in/out ... | ... elapsed` — модель её видит. Отличия: MCP stdio, `cost`/`cached` и Anthropic/Responses.
 
 ## Что уже паритетно
 
@@ -95,12 +91,13 @@
 | Сессии, атомарная запись, resume, undo, импорт Python-сессии | W2, §13, 8 тестов store |
 | TUI: лента веток, две линии, шкала, снимки 80/120/160, ru/en, ASCII | W3, 42 теста TUI |
 | Поиск `Ctrl-R`/`Ctrl-F`, переходы, редактор, очередь, кэш | W3, живые прогоны |
-| `usage`, шкала, `--context-window`, `/model`, запись токенов | W4-срез, 95 тестов |
+| `usage`, шкала, `--context-window`, `/model`, запись токенов | W4-срез, 100 тестов |
 | `<context>`: environment, AGENTS/CLAUDE, skills, `/trust` | живой прогон с mock: `has_context=True`, `has_project=True` |
 | `[harness]` статусная строка после хода | тест parity: `[harness] turn 1`, `turn 2` |
 | retry/backoff на 408/429/5xx | `fh-providers`, тесты `retry_delay_is_bounded`, `retryable_statuses` |
 | изображения: CLI `--image` и TUI `Ctrl-V` | живой запрос: `type=text`, `type=image_url` |
 | MCP HTTP: `tools`/`call` + `<mcp>`-нота | живой `context7`: `resolve-library-id` вернул `/tokio-rs/tokio` |
+| TUI UX: меню `/`, mouse scroll, клики по файлам, Shift+Enter, Ctrl-V text/image | снимки `menu_overlay`, `input_path`, `input_paste`; живой ввод |
 
 ## Приоритеты, чтобы догонять
 

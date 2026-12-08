@@ -278,6 +278,40 @@ pub struct Find {
     pub index: usize,
 }
 
+/// Пункт меню команд.
+#[derive(Debug, Clone)]
+pub struct MenuItem {
+    /// Команда без слэша.
+    pub command: String,
+    /// Описание.
+    pub description: String,
+}
+
+/// Меню команд по слэшу.
+#[derive(Debug)]
+pub struct Menu {
+    /// Все пункты.
+    pub items: Vec<MenuItem>,
+    /// Выбранный пункт.
+    pub index: usize,
+}
+
+impl Menu {
+    /// Новое меню.
+    pub fn new(items: Vec<MenuItem>) -> Self {
+        Self { items, index: 0 }
+    }
+
+    /// Отфильтрованные пункты.
+    pub fn filtered(&self, query: &str) -> Vec<&MenuItem> {
+        let query = query.trim();
+        self.items
+            .iter()
+            .filter(|item| query.is_empty() || item.command.starts_with(query))
+            .collect()
+    }
+}
+
 /// Состояние интерфейса.
 #[derive(Debug)]
 pub struct App {
@@ -315,6 +349,18 @@ pub struct App {
     pub trust: Trust,
     /// Приложенные изображения.
     pub images: Vec<ImageInput>,
+    /// Меню команд по слэшу.
+    pub menu: Option<Menu>,
+    /// Видимые строки ленты (для кликов по файлам).
+    pub last_visible: Vec<String>,
+    /// Верх ленты на экране.
+    pub feed_y: u16,
+    /// Имена MCP-серверов.
+    pub mcp: Vec<String>,
+    /// Последний ответ модели.
+    pub last_answer: Option<String>,
+    /// Начало сеанса (для анимации модели).
+    pub started: Instant,
     /// История отправленного.
     pub history: Vec<String>,
     /// Позиция в истории.
@@ -359,6 +405,12 @@ impl App {
             turn_output: 0,
             trust: Trust::Always,
             images: Vec::new(),
+            menu: None,
+            last_visible: Vec::new(),
+            feed_y: 0,
+            mcp: Vec::new(),
+            last_answer: None,
+            started: Instant::now(),
             history: Vec::new(),
             history_at: None,
             last_turns: 0,
@@ -387,6 +439,7 @@ impl App {
         self.turn_input = 0;
         self.turn_output = 0;
         self.images.clear();
+        self.menu = None;
         for branch in &mut self.branches {
             branch.done = true;
             branch.revision = branch.revision.wrapping_add(1);
@@ -477,6 +530,9 @@ impl App {
             }
             Event::Result { text, turns } => {
                 self.last_turns = *turns;
+                if !text.is_empty() {
+                    self.last_answer = Some(text.clone());
+                }
                 if let Some(branch) = self.active_branch_mut() {
                     if !text.is_empty() {
                         match branch.entries.last_mut() {
@@ -1177,5 +1233,20 @@ mod tests {
         app.begin("next");
         assert_eq!(app.turn_input, 0);
         assert_eq!(app.turn_output, 0);
+    }
+
+    #[test]
+    fn page_scroll_clamps_and_follows() {
+        let mut app = App::new(Lang::Ru, "m", "c");
+        app.max_scroll = 100;
+        app.scroll = 50;
+        app.follow = false;
+        app.page_up(10);
+        assert_eq!(app.scroll, 40);
+        app.page_down(10);
+        assert_eq!(app.scroll, 50);
+        app.page_down(100);
+        assert_eq!(app.scroll, 100);
+        assert!(app.follow);
     }
 }

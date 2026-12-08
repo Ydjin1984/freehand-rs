@@ -2,6 +2,8 @@
 
 use std::time::Instant;
 
+use std::path::Path;
+
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -9,7 +11,7 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::Frame;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use fh_i18n::tr;
+use fh_i18n::{plural_ru, tr, Lang};
 
 use crate::model::{
     context_bar, duration_text, output_text, percent_text, App, Branch, CachedBranch, Entry, Theme,
@@ -28,7 +30,7 @@ pub fn render_at(frame: &mut Frame, app: &mut App, theme: Theme, now: Instant) {
     let input_height = if app.search.is_some() || app.find.is_some() {
         2
     } else {
-        (app.input.line_count() as u16).clamp(1, 5)
+        (display_input(app).lines().count() as u16).clamp(1, 5)
     };
     let layout = Layout::vertical([
         Constraint::Length(1),
@@ -41,6 +43,7 @@ pub fn render_at(frame: &mut Frame, app: &mut App, theme: Theme, now: Instant) {
     .split(area);
 
     frame.render_widget(Paragraph::new(header(app, theme, width)), layout[0]);
+    app.feed_y = layout[1].y;
 
     let height = layout[1].height as usize;
     let (visible, _offsets, _total) = feed_window(app, theme, width, height, now);
@@ -52,9 +55,12 @@ pub fn render_at(frame: &mut Frame, app: &mut App, theme: Theme, now: Instant) {
         layout[3],
     );
     frame.render_widget(Paragraph::new(rule(theme, width)), layout[4]);
-    frame.render_widget(Paragraph::new(status_line(app, theme, width)), layout[5]);
+    frame.render_widget(
+        Paragraph::new(status_line(app, theme, width, now)),
+        layout[5],
+    );
 
-    if !app.show_help && app.search.is_none() && app.find.is_none() {
+    if !app.show_help && app.menu.is_none() && app.search.is_none() && app.find.is_none() {
         let (line_index, column) = input_cursor(app, width);
         let x = layout[3].x + column as u16;
         let y = layout[3].y + line_index as u16;
@@ -74,6 +80,37 @@ pub fn render_at(frame: &mut Frame, app: &mut App, theme: Theme, now: Instant) {
         let block = Block::default()
             .borders(Borders::ALL)
             .title(tr(app.lang, "tui.help.title"));
+        frame.render_widget(Paragraph::new(lines).block(block), popup);
+    }
+
+    if let Some(menu) = &app.menu {
+        let query = app.input.text();
+        let query = query.trim_start_matches('/');
+        let items = menu.filtered(query);
+        let height = (items.len() as u16 + 2).min(16);
+        let popup = centered_rect(64, 0, area);
+        let popup = Rect {
+            x: popup.x,
+            y: area.height.saturating_sub(height + 4),
+            width: popup.width,
+            height,
+        };
+        frame.render_widget(Clear, popup);
+        let mut lines = Vec::new();
+        for (index, item) in items.iter().take(14).enumerate() {
+            let style = if index == menu.index {
+                extra(theme, Color::Yellow).add_modifier(Modifier::BOLD)
+            } else {
+                Style::new()
+            };
+            lines.push(Line::from(vec![
+                Span::styled(format!("/{:<18}", item.command), style),
+                Span::styled(item.description.clone(), dim(theme)),
+            ]));
+        }
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title(tr(app.lang, "tui.menu.title"));
         frame.render_widget(Paragraph::new(lines).block(block), popup);
     }
 }
@@ -187,7 +224,7 @@ fn header(app: &App, theme: Theme, width: usize) -> Line<'static> {
     Line::from(vec![name, Span::styled(rest, dim(theme))])
 }
 
-fn status_line(app: &App, theme: Theme, width: usize) -> Line<'static> {
+fn status_line(app: &App, theme: Theme, width: usize, now: Instant) -> Line<'static> {
     let model = truncate(&app.model, width.saturating_sub(8), theme);
     let percent = app.context_percent();
     let percent_text = percent_text(percent, theme);
@@ -212,15 +249,39 @@ fn status_line(app: &App, theme: Theme, width: usize) -> Line<'static> {
     let gap = width
         .saturating_sub(width_of(&model))
         .saturating_sub(right_width);
-    Line::from(vec![
-        Span::styled(model, dim(theme)),
+    let mut spans = Vec::new();
+    if app.running && theme.color {
+        let palette = [
+            Color::Cyan,
+            Color::Yellow,
+            Color::Magenta,
+            Color::Green,
+            Color::Blue,
+            Color::Red,
+            Color::LightCyan,
+            Color::LightYellow,
+        ];
+        let phase = (now.duration_since(app.started).as_millis() / 120) as usize;
+        for (index, ch) in model.chars().enumerate() {
+            spans.push(Span::styled(
+                ch.to_string(),
+                Style::new()
+                    .fg(palette[(index + phase) % palette.len()])
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
+    } else {
+        spans.push(Span::styled(model, dim(theme)));
+    }
+    spans.extend([
         Span::raw(" ".repeat(gap)),
         Span::styled(label, dim(theme)),
         Span::raw(" "),
         Span::styled(bar, bar_style),
         Span::raw(" "),
         Span::styled(percent_text, percent_style),
-    ])
+    ]);
+    Line::from(spans)
 }
 
 fn branch_lines(
@@ -352,7 +413,92 @@ fn feed_window(
             out.extend(note_lines[from..to].iter().cloned());
         }
     }
+    app.last_visible = out.iter().map(plain_line).collect();
     (out, offsets, total)
+}
+
+pub(crate) fn path_like(token: &str) -> bool {
+    let token = token.trim_matches(|ch: char| {
+        ch == '"'
+            || ch == '\''
+            || ch == '('
+            || ch == ')'
+            || ch == '['
+            || ch == ']'
+            || ch == ','
+            || ch == ';'
+    });
+    if token.is_empty() {
+        return false;
+    }
+    let lower = token.to_ascii_lowercase();
+    let extension = lower.rsplit('.').next().unwrap_or("");
+    let known = matches!(
+        extension,
+        "md" | "json"
+            | "rs"
+            | "py"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "webp"
+            | "gif"
+            | "pdf"
+            | "zip"
+            | "toml"
+            | "yaml"
+            | "yml"
+            | "txt"
+            | "js"
+            | "ts"
+            | "html"
+            | "css"
+            | "exe"
+            | "dll"
+            | "log"
+            | "csv"
+    );
+    let has_separator = token.starts_with("C:\\")
+        || token.starts_with("D:\\")
+        || token.starts_with("\\\\")
+        || token.starts_with('/')
+        || token.starts_with("./")
+        || token.starts_with("../")
+        || token.contains('\\')
+        || token.contains('/');
+    if !has_separator {
+        return known && token.contains('.') && token.len() > 3;
+    }
+    known || extension.len() > 1
+}
+
+fn styled_text(text: &str, theme: Theme) -> Line<'static> {
+    let mut spans = Vec::new();
+    for (index, token) in text.split(' ').enumerate() {
+        if index > 0 {
+            spans.push(Span::raw(" ".to_string()));
+        }
+        if path_like(token) {
+            let style = if theme.color {
+                Style::new()
+                    .fg(Color::LightCyan)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::new().add_modifier(Modifier::BOLD)
+            };
+            spans.push(Span::styled(token.to_string(), style));
+        } else {
+            spans.push(Span::raw(token.to_string()));
+        }
+    }
+    Line::from(spans)
+}
+
+fn plain_line(line: &Line<'_>) -> String {
+    line.spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect::<String>()
 }
 
 fn mark(theme: Theme, close: bool) -> &'static str {
@@ -379,15 +525,16 @@ fn push_prompt(
     let lines = wrap(&branch.prompt, text_width);
     for (index, line) in lines.into_iter().enumerate() {
         if index == 0 {
-            out.push(Line::from(vec![
-                Span::styled(label.to_string(), bold(theme)),
-                Span::styled(line, bold(theme)),
-            ]));
+            let mut spans = vec![Span::styled(
+                label.to_string(),
+                extra(theme, Color::Yellow).add_modifier(Modifier::BOLD),
+            )];
+            spans.extend(styled_text(&line, theme).spans);
+            out.push(Line::from(spans));
         } else {
-            out.push(Line::from(vec![
-                Span::raw(" ".repeat(width_of(label))),
-                Span::styled(line, bold(theme)),
-            ]));
+            let mut spans = vec![Span::raw(" ".repeat(width_of(label)))];
+            spans.extend(styled_text(&line, theme).spans);
+            out.push(Line::from(spans));
         }
     }
 }
@@ -412,15 +559,16 @@ fn push_assistant(
     let lines = wrap(text, text_width);
     for (index, line) in lines.into_iter().enumerate() {
         if index == 0 {
-            out.push(Line::from(vec![
-                Span::styled(first_prefix.clone(), dim(theme)),
-                Span::raw(line),
-            ]));
+            let mut spans = vec![Span::styled(
+                first_prefix.clone(),
+                extra(theme, Color::Cyan),
+            )];
+            spans.extend(styled_text(&line, theme).spans);
+            out.push(Line::from(spans));
         } else {
-            out.push(Line::from(vec![
-                Span::styled(cont_prefix.clone(), dim(theme)),
-                Span::raw(line),
-            ]));
+            let mut spans = vec![Span::styled(cont_prefix.clone(), dim(theme))];
+            spans.extend(styled_text(&line, theme).spans);
+            out.push(Line::from(spans));
         }
     }
     let _ = app;
@@ -569,7 +717,7 @@ fn push_error(
     let _ = app;
 }
 
-fn placeholder(lang: fh_i18n::Lang) -> &'static str {
+fn placeholder(lang: Lang) -> &'static str {
     tr(lang, "tui.placeholder")
 }
 
@@ -633,23 +781,25 @@ fn input_lines(app: &App, theme: Theme, width: usize, height: usize) -> Vec<Line
         ];
     }
     let placeholder = placeholder(app.lang);
-    let text = app.input.text();
+    let text = display_input(app);
     let available = width.saturating_sub(2);
     let lines: Vec<&str> = text.split('\n').collect();
     let mut out = Vec::new();
     for (index, line) in lines.iter().enumerate().take(height) {
         let prefix = if index == 0 { "> " } else { "  " };
-        let (body, style) = if text.is_empty() && index == 0 {
-            (truncate(placeholder, available, theme), dim(theme))
+        let body = if text.is_empty() && index == 0 {
+            Line::from(Span::styled(
+                truncate(placeholder, available, theme),
+                dim(theme),
+            ))
         } else if width_of(line) > available {
-            (tail(line, available), Style::new())
+            styled_text(&tail(line, available), theme)
         } else {
-            (line.to_string(), Style::new())
+            styled_text(line, theme)
         };
-        out.push(Line::from(vec![
-            Span::styled(prefix.to_string(), dim(theme)),
-            Span::styled(body, style),
-        ]));
+        let mut spans = vec![Span::styled(prefix.to_string(), dim(theme))];
+        spans.extend(body.spans);
+        out.push(Line::from(spans));
     }
     while out.len() < height {
         out.push(Line::from(Span::styled(
@@ -661,7 +811,67 @@ fn input_lines(app: &App, theme: Theme, width: usize, height: usize) -> Vec<Line
     out
 }
 
+fn display_input(app: &App) -> String {
+    let text = app.input.text();
+    let lines = text.lines().count();
+    if lines > 2 {
+        let suffix = if app.lang == Lang::Ru {
+            plural_ru(lines as i64, "строка", "строки", "строк")
+        } else {
+            "lines"
+        };
+        return format!("[вставлено {lines} {suffix}]");
+    }
+    let mut out = Vec::new();
+    for token in shell_tokens(&text) {
+        let raw = token.trim_matches('"').trim_matches('\'');
+        if path_like(raw) {
+            if let Some(name) = Path::new(raw).file_name() {
+                out.push(name.to_string_lossy().to_string());
+                continue;
+            }
+        }
+        out.push(token);
+    }
+    out.join(" ")
+}
+
+fn shell_tokens(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut quote = None;
+    for ch in text.chars() {
+        if let Some(active) = quote {
+            current.push(ch);
+            if ch == active {
+                quote = None;
+            }
+            continue;
+        }
+        if ch == '"' || ch == '\'' {
+            quote = Some(ch);
+            current.push(ch);
+        } else if ch.is_whitespace() {
+            if !current.is_empty() {
+                out.push(std::mem::take(&mut current));
+            }
+        } else {
+            current.push(ch);
+        }
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+    out
+}
+
 fn input_cursor(app: &App, width: usize) -> (usize, usize) {
+    let displayed = display_input(app);
+    if displayed != app.input.text() {
+        let lines = displayed.lines().count().max(1);
+        let last = displayed.lines().last().unwrap_or("");
+        return (lines - 1, 2 + width_of(last).min(width.saturating_sub(2)));
+    }
     let chars = app.input.chars();
     let cursor = app.input.cursor().min(chars.len());
     let mut line = 0usize;
