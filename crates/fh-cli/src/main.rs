@@ -195,6 +195,10 @@ enum McpCmd {
         /// Имя инструмента
         tool: Option<String>,
     },
+    /// Ресурсы сервера
+    Resources { server: String },
+    /// Промпты сервера
+    Prompts { server: String },
     /// Вызвать инструмент сервера
     Call {
         /// Имя сервера
@@ -307,6 +311,8 @@ fn main() {
             let code = match action {
                 McpCmd::List => mcp_list(lang),
                 McpCmd::Tools { server, tool } => mcp_tools(server, tool.as_deref()),
+                McpCmd::Resources { server } => mcp_resources(server),
+                McpCmd::Prompts { server } => mcp_prompts(server),
                 McpCmd::Call {
                     server,
                     tool,
@@ -363,7 +369,11 @@ fn print_help(lang: Lang) {
   gc [--dry-run]  Очистить старые временные файлы
   mcp list  MCP-серверы из mcp.json"
             );
-            println!("  mcp tools <сервер> [инструмент]  инструменты и схема");
+            println!(
+                "  mcp tools <сервер> [инструмент]  инструменты и схема
+  mcp resources <сервер>  ресурсы
+  mcp prompts <сервер>  промпты"
+            );
             println!("  mcp call <сервер> <инструмент> '<json>'  вызвать инструмент");
             println!("  sessions list            Список сессий");
             println!("  sessions show <id>       Показать сессию и последние сообщения");
@@ -420,7 +430,11 @@ fn print_help(lang: Lang) {
   gc [--dry-run]  Clean old temporary files
   mcp list  MCP servers from mcp.json"
             );
-            println!("  mcp tools <server> [tool]  tools and schema");
+            println!(
+                "  mcp tools <server> [tool]  tools and schema
+  mcp resources <server>  resources
+  mcp prompts <server>  prompts"
+            );
             println!("  mcp call <server> <tool> '<json>'  call a tool");
             println!("  sessions list            List sessions");
             println!("  sessions show <id>       Show a session and its last messages");
@@ -655,6 +669,89 @@ fn mcp_initialize(server: &McpServer) -> Result<(), String> {
         }),
     )?;
     Ok(())
+}
+
+fn mcp_resources(name: &str) -> i32 {
+    let server = match find_mcp(name) {
+        Ok(server) => server,
+        Err(err) => {
+            eprintln!("{err}");
+            return 1;
+        }
+    };
+    let value = match if server.command.is_some() {
+        mcp_stdio_request(&server, "resources/list", json!({}))
+    } else {
+        if let Err(err) = mcp_initialize(&server) {
+            eprintln!("{err}");
+            return 1;
+        }
+        mcp_request(&server, "resources/list", json!({}))
+    } {
+        Ok(value) => value,
+        Err(err) => {
+            eprintln!("{err}");
+            return 1;
+        }
+    };
+    let Some(items) = value["result"]["resources"].as_array() else {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&value["result"]).unwrap_or_default()
+        );
+        return 0;
+    };
+    for item in items {
+        println!(
+            "{}\t{}",
+            item["uri"].as_str().unwrap_or("?"),
+            item["name"]
+                .as_str()
+                .or_else(|| item["description"].as_str())
+                .unwrap_or("")
+        );
+    }
+    0
+}
+
+fn mcp_prompts(name: &str) -> i32 {
+    let server = match find_mcp(name) {
+        Ok(server) => server,
+        Err(err) => {
+            eprintln!("{err}");
+            return 1;
+        }
+    };
+    let value = match if server.command.is_some() {
+        mcp_stdio_request(&server, "prompts/list", json!({}))
+    } else {
+        if let Err(err) = mcp_initialize(&server) {
+            eprintln!("{err}");
+            return 1;
+        }
+        mcp_request(&server, "prompts/list", json!({}))
+    } {
+        Ok(value) => value,
+        Err(err) => {
+            eprintln!("{err}");
+            return 1;
+        }
+    };
+    let Some(items) = value["result"]["prompts"].as_array() else {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&value["result"]).unwrap_or_default()
+        );
+        return 0;
+    };
+    for item in items {
+        println!(
+            "{}\t{}",
+            item["name"].as_str().unwrap_or("?"),
+            item["description"].as_str().unwrap_or("")
+        );
+    }
+    0
 }
 
 fn mcp_tools(name: &str, tool: Option<&str>) -> i32 {
