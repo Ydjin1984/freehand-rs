@@ -257,18 +257,19 @@ pub async fn run(command: &str, cfg: &ShellConfig, cancel: CancellationToken) ->
     let stderr = child.stderr.take();
     let limit = cfg.output_limit;
 
-    let out_task = tokio::spawn(async move {
+    let mut out_task = tokio::spawn(async move {
         match stdout {
             Some(pipe) => read_capped(pipe, limit).await,
             None => (String::new(), 0, false),
         }
     });
-    let err_task = tokio::spawn(async move {
+    let mut err_task = tokio::spawn(async move {
         match stderr {
             Some(pipe) => read_capped(pipe, limit).await,
             None => (String::new(), 0, false),
         }
     });
+    let child_pid = child.id();
 
     let outcome = tokio::select! {
         status = child.wait() => match status {
@@ -280,6 +281,10 @@ pub async fn run(command: &str, cfg: &ShellConfig, cancel: CancellationToken) ->
             kill_job(&job);
             let _ = child.start_kill();
             let _ = child.wait().await;
+            #[cfg(windows)]
+            if let Some(pid) = child_pid {
+                kill_tree(pid);
+            }
             Outcome::TimedOut
         }
         _ = cancel.cancelled() => {
@@ -287,15 +292,34 @@ pub async fn run(command: &str, cfg: &ShellConfig, cancel: CancellationToken) ->
             kill_job(&job);
             let _ = child.start_kill();
             let _ = child.wait().await;
+            #[cfg(windows)]
+            if let Some(pid) = child_pid {
+                kill_tree(pid);
+            }
             Outcome::Cancelled
         }
     };
 
-    let (stdout, stdout_bytes, out_cut) = out_task.await.unwrap_or_default();
-    let (stderr, stderr_bytes, err_cut) = err_task.await.unwrap_or_default();
-
     #[cfg(windows)]
     close_job(job);
+
+    // GUI-процесс (например, WinRAR) может унаследовать трубы и не дать EOF.
+    // Не ждём читателей бесконечно: после завершения команды даём 500 мс.
+    let drain = std::time::Duration::from_millis(500);
+    let (stdout, stdout_bytes, out_cut) = match tokio::time::timeout(drain, &mut out_task).await {
+        Ok(Ok(value)) => value,
+        _ => {
+            out_task.abort();
+            Default::default()
+        }
+    };
+    let (stderr, stderr_bytes, err_cut) = match tokio::time::timeout(drain, &mut err_task).await {
+        Ok(Ok(value)) => value,
+        _ => {
+            err_task.abort();
+            Default::default()
+        }
+    };
 
     RunResult {
         outcome,
@@ -445,6 +469,13 @@ fn attach_job(child: &tokio::process::Child) -> Result<win::Job, String> {
 #[cfg(windows)]
 fn close_job(job: win::Job) {
     drop(job);
+}
+
+#[cfg(windows)]
+fn kill_tree(pid: u32) {
+    let _ = std::process::Command::new("taskkill")
+        .args(["/F", "/T", "/PID", &pid.to_string()])
+        .output();
 }
 
 #[cfg(test)]
