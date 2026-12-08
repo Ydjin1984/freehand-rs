@@ -311,11 +311,9 @@ gantt
   section До первого CLI
   W0 каркас + i18n + CI          :w0, 2026-12-08, 5d
   W1 агент + openai-chat + pwsh  :w1, after w0, 15d
-  M1 первый рабочий CLI + ZIP    :milestone, after w1, 0d
   section Данные и TUI
   W2 сессии + снапшоты + undo    :w2, after w1, 12d
   W3 TUI                         :w3, after w2, 20d
-  M3 полный TUI                  :milestone, after w3, 0d
   section Интеграции и интерфейсы
   W4 провайдеры + auth           :w4, after w3, 14d
   W5 MCP + ACP + skills/hooks    :w5, after w4, 12d
