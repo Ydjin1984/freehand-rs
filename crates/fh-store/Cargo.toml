@@ -1,0 +1,20 @@
+[package]
+name = "fh-store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Данные порта: каталог, сессии, атомарная запись, снапшоты, undo, импорт"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = "2"
+sha2 = "0.10"
+fs2 = "0.4"
+time = { version = "0.3", features = ["formatting", "macros"] }
+
+[dev-dependencies]
+tempfile = "3"

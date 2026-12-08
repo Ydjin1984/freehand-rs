@@ -12,11 +12,17 @@ description = "Командная строка freehand-rs (бинарь fh)"
 name = "fh"
 path = "src/main.rs"
 
+[dev-dependencies]
+fh-store = { path = "../fh-store" }
+serde_json = { workspace = true }
+tempfile = "3"
+
 [dependencies]
 fh-core = { path = "../fh-core" }
 fh-i18n = { path = "../fh-i18n" }
 fh-providers = { path = "../fh-providers" }
 fh-shell = { path = "../fh-shell" }
+fh-store = { path = "../fh-store" }
 clap = { workspace = true }
 serde_json = { workspace = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time"] }

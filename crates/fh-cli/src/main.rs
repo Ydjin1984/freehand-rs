@@ -1,10 +1,11 @@
 //! `fh` — командная строка freehand-rs.
 //!
-//! W0: `doctor`, `plan`. W1: `-p` и `--json` — один сквозной сценарий
-//! «задача → вызов инструмента → результат → ответ».
+//! W0: `doctor`, `plan`. W1: `-p` и `--json`. W2: сессии, undo, импорт.
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
@@ -12,6 +13,7 @@ use fh_core::{AgentConfig, SeqEvent, ShellExecutor};
 use fh_i18n::{tr, Lang};
 use fh_providers::ChatClient;
 use fh_shell::ShellConfig;
+use fh_store::{SnapshotError, Store};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Parser, Debug)]
@@ -74,6 +76,14 @@ struct Cli {
     #[arg(long = "cwd")]
     cwd: Option<PathBuf>,
 
+    /// Продолжить сессию по идентификатору (или префиксу)
+    #[arg(long = "session", alias = "resume")]
+    session: Option<String>,
+
+    /// Не создавать сессию: транскрипт во временном файле
+    #[arg(long = "no-session")]
+    no_session: bool,
+
     #[command(subcommand)]
     command: Option<Cmd>,
 }
@@ -84,6 +94,56 @@ enum Cmd {
     Doctor,
     /// Показать волны порта и их статус
     Plan,
+    /// Сессии: список, показ, импорт копии Python-сессии
+    Sessions {
+        /// Действие
+        #[command(subcommand)]
+        action: SessionsCmd,
+    },
+    /// Отменить последний ход
+    Undo {
+        /// Сессия (по умолчанию — последняя для текущего каталога)
+        #[arg(long)]
+        session: Option<String>,
+        /// Перезаписать файлы, изменённые после хода
+        #[arg(long)]
+        force: bool,
+        /// Показать чекпоинты, ничего не меняя
+        #[arg(long)]
+        list: bool,
+        /// Машинный вывод
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum SessionsCmd {
+    /// Список сессий
+    List {
+        /// Машинный вывод
+        #[arg(long)]
+        json: bool,
+    },
+    /// Показать сессию и последние сообщения
+    Show {
+        /// Идентификатор или его префикс
+        id: String,
+        /// Машинный вывод
+        #[arg(long)]
+        json: bool,
+    },
+    /// Импортировать копию Python-сессии
+    Import {
+        /// Идентификатор или его префикс
+        id: String,
+        /// Каталог данных Python-версии (по умолчанию ~/.freehand)
+        #[arg(long)]
+        from: Option<PathBuf>,
+        /// Машинный вывод
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 fn main() {
@@ -114,6 +174,21 @@ fn main() {
     match (&cli.command, &cli.task) {
         (Some(Cmd::Doctor), _) => doctor(lang),
         (Some(Cmd::Plan), _) => plan(lang),
+        (Some(Cmd::Sessions { action }), _) => {
+            std::process::exit(sessions_cmd(lang, action));
+        }
+        (
+            Some(Cmd::Undo {
+                session,
+                force,
+                list,
+                json,
+            }),
+            _,
+        ) => {
+            let code = undo_cmd(lang, session.as_deref(), *force, *list, *json);
+            std::process::exit(code);
+        }
         (None, Some(task)) => {
             let code = run_cli(&cli, lang, task);
             std::process::exit(code);
@@ -134,6 +209,10 @@ fn print_help(lang: Lang) {
             println!("Команды:");
             println!("  doctor   Проверить окружение: оболочки, каталог данных, кодировку");
             println!("  plan     Показать волны порта и их статус");
+            println!("  sessions list            Список сессий");
+            println!("  sessions show <id>       Показать сессию и последние сообщения");
+            println!("  sessions import <id>     Импортировать копию Python-сессии");
+            println!("  undo [--list]            Отменить последний ход");
             println!();
             println!("Опции запуска задачи:");
             println!("  -p, --print <ЗАДАЧА>    выполнить задачу без интерфейса");
@@ -146,6 +225,8 @@ fn print_help(lang: Lang) {
             println!("      --no-shell          запретить исполнение команд");
             println!("      --dry-run           не исполнять, показать команды");
             println!("      --cwd <путь>        рабочий каталог");
+            println!("      --session <id>      продолжить сессию");
+            println!("      --no-session        не создавать сессию");
             println!();
             println!("Общие опции:");
             println!("  --lang <ru|en>   Язык интерфейса (по умолчанию ru)");
@@ -162,6 +243,10 @@ fn print_help(lang: Lang) {
             println!("Commands:");
             println!("  doctor   Check the environment: shells, data directory, encoding");
             println!("  plan     Show the port waves and their status");
+            println!("  sessions list            List sessions");
+            println!("  sessions show <id>       Show a session and its last messages");
+            println!("  sessions import <id>     Import a copy of a Python session");
+            println!("  undo [--list]            Undo the last turn");
             println!();
             println!("Task options:");
             println!("  -p, --print <TASK>     run a task headless");
@@ -174,6 +259,8 @@ fn print_help(lang: Lang) {
             println!("      --no-shell         forbid command execution");
             println!("      --dry-run          do not execute, show commands");
             println!("      --cwd <path>       working directory");
+            println!("      --session <id>     continue a session");
+            println!("      --no-session       do not create a session");
             println!();
             println!("General:");
             println!("  --lang <ru|en>   Interface language (default ru)");
@@ -278,30 +365,31 @@ fn doctor(lang: Lang) {
         println!("Кириллица может отображаться неверно. Включите UTF-8: chcp 65001");
     }
     if !dir_exists {
-        println!("Каталог данных появится при первом запуске агента (W2).");
+        println!("Каталог данных создаётся при первом запуске задачи.");
     }
 }
 
 fn plan(lang: Lang) {
     println!("{}", tr(lang, "plan.title"));
     println!();
+    // 0 — готово, 1 — в работе, 2 — не начато.
     let rows = [
-        ("plan.w0", true),
-        ("plan.w1", true),
-        ("plan.w2", false),
-        ("plan.w3", false),
-        ("plan.w4", false),
-        ("plan.w5", false),
-        ("plan.w6", false),
-        ("plan.w7", false),
-        ("plan.w8", false),
-        ("plan.w9", false),
+        ("plan.w0", 0),
+        ("plan.w1", 0),
+        ("plan.w2", 0),
+        ("plan.w3", 2),
+        ("plan.w4", 2),
+        ("plan.w5", 2),
+        ("plan.w6", 2),
+        ("plan.w7", 2),
+        ("plan.w8", 2),
+        ("plan.w9", 2),
     ];
-    for (key, started) in rows {
-        let status = if started {
-            tr(lang, "plan.status.wip")
-        } else {
-            tr(lang, "plan.status.todo")
+    for (key, state) in rows {
+        let status = match state {
+            0 => tr(lang, "plan.status.done"),
+            1 => tr(lang, "plan.status.wip"),
+            _ => tr(lang, "plan.status.todo"),
         };
         println!("{}: {}", tr(lang, key), status);
     }
@@ -352,13 +440,70 @@ async fn run_task_async(cli: &Cli, lang: Lang, task: &str) -> i32 {
         .ok()
         .filter(|k| !k.trim().is_empty());
 
-    let cwd = cli
+    let mut workdir = cli
         .cwd
         .clone()
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
 
+    let store = Store::new();
+    let mut opened: Option<fh_store::Session> = None;
+    let mut initial = Vec::new();
+    let mut session_dir = None;
+    if let Some(prefix) = &cli.session {
+        match store.open(prefix) {
+            Ok(session) => {
+                if cli.cwd.is_none() && !session.info().cwd.trim().is_empty() {
+                    workdir = PathBuf::from(&session.info().cwd);
+                }
+                match session.load_messages() {
+                    Ok(messages) => initial = messages,
+                    Err(err) => {
+                        eprintln!("Не удалось прочитать транскрипт: {err}");
+                        return 2;
+                    }
+                }
+                session_dir = Some(session.dir().to_path_buf());
+                if !cli.json {
+                    eprintln!("Продолжена сессия {}", session.info().id);
+                }
+                opened = Some(session);
+            }
+            Err(err) => {
+                eprintln!("Не удалось открыть сессию: {err}");
+                return 2;
+            }
+        }
+    } else if !cli.no_session {
+        match store.create(&workdir, Some(&cli.provider), Some(&model), false) {
+            Ok(session) => {
+                if !cli.json {
+                    let id = session.info().id.clone();
+                    let short = &id[..id.len().min(8)];
+                    eprintln!("Сессия {id} (fh sessions show {short})");
+                }
+                session_dir = Some(session.dir().to_path_buf());
+                opened = Some(session);
+            }
+            Err(err) => {
+                eprintln!("Не удалось создать сессию: {err}");
+                return 2;
+            }
+        }
+    }
+
+    let transcript_path = match &opened {
+        Some(session) => session.transcript_path(),
+        None => std::env::temp_dir().join(format!(
+            "freehand-rs-{}.json",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0)
+        )),
+    };
+
     let shell_cfg = ShellConfig {
-        cwd,
+        cwd: workdir.clone(),
         timeout: Duration::from_secs(120),
         mode: fh_core::parse_shell_mode(cli.no_shell, cli.dry_run),
         ..ShellConfig::default()
@@ -368,13 +513,10 @@ async fn run_task_async(cli: &Cli, lang: Lang, task: &str) -> i32 {
     let executor = ShellExecutor::new(shell_cfg);
     let cfg = AgentConfig {
         max_turns: cli.max_turns,
-        transcript_path: std::env::temp_dir().join(format!(
-            "freehand-rs-{}.json",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis())
-                .unwrap_or(0)
-        )),
+        transcript_path,
+        initial_messages: initial,
+        workdir,
+        session_dir,
         ..AgentConfig::default()
     };
 
@@ -387,8 +529,10 @@ async fn run_task_async(cli: &Cli, lang: Lang, task: &str) -> i32 {
     });
 
     let json = cli.json;
-    let streamed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let streamed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let streamed_for_event = streamed.clone();
+    let turns = Arc::new(AtomicU32::new(0));
+    let turns_for_event = turns.clone();
     let lang_for_event = lang;
     let mut printer = move |event: &SeqEvent| {
         if json {
@@ -399,7 +543,7 @@ async fn run_task_async(cli: &Cli, lang: Lang, task: &str) -> i32 {
         }
         match &event.event {
             fh_core::Event::Text { delta, .. } => {
-                streamed_for_event.store(true, std::sync::atomic::Ordering::Relaxed);
+                streamed_for_event.store(true, Ordering::Relaxed);
                 print!("{delta}");
                 use std::io::Write;
                 let _ = std::io::stdout().flush();
@@ -422,6 +566,9 @@ async fn run_task_async(cli: &Cli, lang: Lang, task: &str) -> i32 {
                     eprintln!("  │   {}", stderr_preview.trim());
                 }
             }
+            fh_core::Event::Result { turns: done, .. } => {
+                turns_for_event.store(*done, Ordering::Relaxed);
+            }
             fh_core::Event::Error { message } => {
                 let _ = lang_for_event;
                 eprintln!("Ошибка: {message}");
@@ -430,11 +577,11 @@ async fn run_task_async(cli: &Cli, lang: Lang, task: &str) -> i32 {
         }
     };
 
-    match fh_core::run_task(&client, &executor, &cfg, task, cancel, &mut printer).await {
+    let code = match fh_core::run_task(&client, &executor, &cfg, task, cancel, &mut printer).await {
         Ok(text) => {
             if !json {
                 println!();
-                if !streamed.load(std::sync::atomic::Ordering::Relaxed) {
+                if !streamed.load(Ordering::Relaxed) {
                     println!("{text}");
                 }
             }
@@ -448,5 +595,248 @@ async fn run_task_async(cli: &Cli, lang: Lang, task: &str) -> i32 {
             eprintln!("Ошибка: {err}");
             5
         }
+    };
+
+    if let Some(session) = &opened {
+        let done = turns.load(Ordering::Relaxed);
+        if done > 0 {
+            let _ = session.record_turn(done);
+        }
     }
+    drop(opened);
+    code
+}
+
+fn sessions_cmd(lang: Lang, action: &SessionsCmd) -> i32 {
+    let store = Store::new();
+    match action {
+        SessionsCmd::List { json } => {
+            let rows = match store.list() {
+                Ok(rows) => rows,
+                Err(err) => {
+                    eprintln!("{err}");
+                    return 2;
+                }
+            };
+            if *json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&rows).unwrap_or_default()
+                );
+                return 0;
+            }
+            if rows.is_empty() {
+                println!("{}", tr(lang, "sessions.empty"));
+                return 0;
+            }
+            println!("{}", tr(lang, "sessions.header"));
+            for row in rows {
+                println!(
+                    "{}  {}  {:>3}  {}",
+                    row.id, row.created, row.turns, row.title
+                );
+            }
+            0
+        }
+        SessionsCmd::Show { id, json } => match store.read(id) {
+            Ok((row, messages)) => {
+                if *json {
+                    let out = serde_json::json!({ "session": row, "messages": messages });
+                    println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+                    return 0;
+                }
+                println!("{} {}", tr(lang, "sessions.show.title"), row.id);
+                println!("  {}: {}", tr(lang, "sessions.field.cwd"), row.cwd);
+                println!("  {}: {}", tr(lang, "sessions.field.created"), row.created);
+                println!("  {}: {}", tr(lang, "sessions.field.turns"), row.turns);
+                if !row.title.is_empty() {
+                    println!("  {}: {}", tr(lang, "sessions.field.title"), row.title);
+                }
+                for message in &messages {
+                    let role = message
+                        .get("role")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or("?");
+                    let text = message_text(message);
+                    if text.is_empty() {
+                        continue;
+                    }
+                    println!();
+                    println!("{}: {}", role_label(lang, role), clip(&text, 500));
+                }
+                0
+            }
+            Err(err) => {
+                eprintln!("{err}");
+                2
+            }
+        },
+        SessionsCmd::Import { id, from, json } => match store.import_python(id, from.as_deref()) {
+            Ok(report) => {
+                if *json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&report).unwrap_or_default()
+                    );
+                    return 0;
+                }
+                println!(
+                    "{} {} → {}",
+                    tr(lang, "sessions.imported"),
+                    report.id,
+                    report.path.display()
+                );
+                println!("  {}: {}", tr(lang, "sessions.messages"), report.messages);
+                for warning in &report.warnings {
+                    println!("  {} {warning}", tr(lang, "sessions.warning"));
+                }
+                0
+            }
+            Err(err) => {
+                eprintln!("{err}");
+                2
+            }
+        },
+    }
+}
+
+fn undo_cmd(lang: Lang, session: Option<&str>, force: bool, list: bool, json: bool) -> i32 {
+    let store = Store::new();
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let opened = match session {
+        Some(prefix) => store.open(prefix),
+        None => match store.latest_for(&cwd) {
+            Ok(Some(row)) => store.open(&row.id),
+            Ok(None) => {
+                eprintln!("{}", tr(lang, "undo.no_session"));
+                return 2;
+            }
+            Err(err) => {
+                eprintln!("{err}");
+                return 2;
+            }
+        },
+    };
+    let session = match opened {
+        Ok(session) => session,
+        Err(err) => {
+            eprintln!("{err}");
+            return 2;
+        }
+    };
+    let snapshots = session.snapshots();
+
+    if list {
+        return match snapshots.entries() {
+            Ok(entries) if entries.is_empty() => {
+                println!("{}", tr(lang, "undo.none"));
+                0
+            }
+            Ok(entries) => {
+                println!("{}", tr(lang, "undo.list.title"));
+                for entry in entries {
+                    let open = if entry.after.is_some() {
+                        ""
+                    } else {
+                        tr(lang, "undo.open")
+                    };
+                    println!(
+                        "{}  {}  {}{open}",
+                        entry.checkpoint,
+                        fh_store::format_unix(entry.time),
+                        entry.label
+                    );
+                }
+                0
+            }
+            Err(err) => {
+                eprintln!("{err}");
+                2
+            }
+        };
+    }
+
+    match snapshots.undo_last(force) {
+        Ok(report) => {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).unwrap_or_default()
+                );
+                return 0;
+            }
+            if report.changes.is_empty() {
+                println!("{}", tr(lang, "undo.no_changes"));
+            } else {
+                println!("{} {}", tr(lang, "undo.done"), report.checkpoint.label);
+                for row in &report.changes {
+                    println!("  {}  {}", row.status, row.path);
+                }
+            }
+            0
+        }
+        Err(SnapshotError::Conflict { paths }) => {
+            eprintln!("{}", tr(lang, "undo.conflict"));
+            for path in paths {
+                eprintln!("  {path}");
+            }
+            3
+        }
+        Err(SnapshotError::Empty) => {
+            println!("{}", tr(lang, "undo.none"));
+            0
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            2
+        }
+    }
+}
+
+fn message_text(message: &serde_json::Value) -> String {
+    if let Some(content) = message.get("content") {
+        match content {
+            serde_json::Value::String(text) => return text.clone(),
+            serde_json::Value::Array(parts) => {
+                return parts
+                    .iter()
+                    .filter_map(|part| part.get("text").and_then(|value| value.as_str()))
+                    .collect::<Vec<_>>()
+                    .join("");
+            }
+            _ => {}
+        }
+    }
+    if let Some(calls) = message.get("tool_calls").and_then(|value| value.as_array()) {
+        let names: Vec<_> = calls
+            .iter()
+            .filter_map(|call| {
+                call.get("function")
+                    .and_then(|function| function.get("name"))
+                    .and_then(|value| value.as_str())
+            })
+            .collect();
+        if !names.is_empty() {
+            return format!("({})", names.join(", "));
+        }
+    }
+    String::new()
+}
+
+fn role_label(lang: Lang, role: &str) -> &'static str {
+    match role {
+        "user" => tr(lang, "role.user"),
+        "assistant" => tr(lang, "role.assistant"),
+        "system" => tr(lang, "role.system"),
+        "tool" => tr(lang, "role.tool"),
+        _ => tr(lang, "role.other"),
+    }
+}
+
+fn clip(text: &str, limit: usize) -> String {
+    let mut out: String = text.chars().take(limit).collect();
+    if text.chars().count() > limit {
+        out.push('…');
+    }
+    out
 }

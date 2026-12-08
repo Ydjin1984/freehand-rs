@@ -51,6 +51,12 @@ pub struct AgentConfig {
     pub transcript_path: PathBuf,
     /// Системный промпт.
     pub system_prompt: String,
+    /// Сообщения для возобновления сессии; пусто — новая сессия.
+    pub initial_messages: Vec<Value>,
+    /// Рабочий каталог (для снапшотов ходов).
+    pub workdir: PathBuf,
+    /// Каталог сессии; None — без снапшотов.
+    pub session_dir: Option<PathBuf>,
 }
 
 impl Default for AgentConfig {
@@ -59,6 +65,9 @@ impl Default for AgentConfig {
             max_turns: 100,
             transcript_path: std::env::temp_dir().join("freehand-rs-transcript.json"),
             system_prompt: SYSTEM_PROMPT.to_string(),
+            initial_messages: Vec::new(),
+            workdir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            session_dir: None,
         }
     }
 }
@@ -145,10 +154,14 @@ fn truncate_preview(text: &str, limit: usize) -> String {
 fn write_transcript(path: &Path, messages: &[Value]) -> Result<(), AgentError> {
     let text = serde_json::to_string_pretty(messages)
         .map_err(|e| AgentError::Transcript(e.to_string()))?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| AgentError::Transcript(e.to_string()))?;
+    fh_store::atomic_write(path, text.as_bytes()).map_err(|e| AgentError::Transcript(e.to_string()))
+}
+
+/// Закрыть чекпоинт хода, если он был открыт: undo перестаёт отказывать.
+fn finish_snapshot(snapshots: Option<&fh_store::Snapshots>, checkpoint: Option<&String>) {
+    if let (Some(snapshots), Some(checkpoint)) = (snapshots, checkpoint) {
+        let _ = snapshots.finish(checkpoint);
     }
-    std::fs::write(path, text).map_err(|e| AgentError::Transcript(e.to_string()))
 }
 
 fn read_transcript(path: &Path) -> Option<Vec<Value>> {
@@ -166,15 +179,38 @@ pub async fn run_task(
     on_event: &mut (dyn FnMut(&SeqEvent) + Send),
 ) -> Result<String, AgentError> {
     let tool = shell_tool(&fh_shell::tool_description(&ShellConfig::default()));
-    let mut messages = vec![
-        json!({ "role": "system", "content": cfg.system_prompt.replace("{transcript_path}", &cfg.transcript_path.display().to_string()).replace("{image_part}", "(image)") }),
-        json!({ "role": "user", "content": task }),
-    ];
+    let snapshots = cfg
+        .session_dir
+        .as_ref()
+        .map(|dir| fh_store::Snapshots::new(dir, &cfg.workdir));
+    let system_message = json!({ "role": "system", "content": cfg.system_prompt.replace("{transcript_path}", &cfg.transcript_path.display().to_string()).replace("{image_part}", "(image)") });
+    // Возобновление: история сессии плюс новая задача; системный промпт уже в ней.
+    let mut messages = if cfg.initial_messages.is_empty() {
+        vec![system_message, json!({ "role": "user", "content": task })]
+    } else {
+        let mut messages = cfg.initial_messages.clone();
+        if messages
+            .first()
+            .and_then(|message| message.get("role"))
+            .and_then(Value::as_str)
+            != Some("system")
+        {
+            messages.insert(0, system_message);
+        }
+        messages.push(json!({ "role": "user", "content": task }));
+        messages
+    };
     write_transcript(&cfg.transcript_path, &messages)?;
 
     let mut seq = 0u64;
 
     for turn in 1..=cfg.max_turns {
+        let checkpoint = snapshots.as_ref().and_then(|snaps| {
+            snaps
+                .checkpoint(&format!("turn {turn}"), Some(turn))
+                .ok()
+                .flatten()
+        });
         emit(on_event, &mut seq, Event::TurnStarted { turn_id: turn });
 
         if cancel.is_cancelled() {
@@ -185,6 +221,7 @@ pub async fn run_task(
                     message: "отменено".into(),
                 },
             );
+            finish_snapshot(snapshots.as_ref(), checkpoint.as_ref());
             return Err(AgentError::Stream("отменено".into()));
         }
 
@@ -234,6 +271,7 @@ pub async fn run_task(
                             message: err.to_string(),
                         },
                     );
+                    finish_snapshot(snapshots.as_ref(), checkpoint.as_ref());
                     return Err(AgentError::Provider(err));
                 }
             }
@@ -243,6 +281,7 @@ pub async fn run_task(
         if calls.is_empty() {
             messages.push(json!({ "role": "assistant", "content": text }));
             write_transcript(&cfg.transcript_path, &messages)?;
+            finish_snapshot(snapshots.as_ref(), checkpoint.as_ref());
             emit(on_event, &mut seq, Event::TurnFinished { turn_id: turn });
             emit(
                 on_event,
@@ -385,6 +424,7 @@ pub async fn run_task(
         }
 
         write_transcript(&cfg.transcript_path, &messages)?;
+        finish_snapshot(snapshots.as_ref(), checkpoint.as_ref());
         emit(on_event, &mut seq, Event::TurnFinished { turn_id: turn });
 
         // Модель могла отредактировать транскрипт между ходами.
@@ -402,6 +442,7 @@ pub async fn run_task(
                     message: "отменено".into(),
                 },
             );
+            finish_snapshot(snapshots.as_ref(), checkpoint.as_ref());
             return Err(AgentError::Stream("отменено".into()));
         }
     }

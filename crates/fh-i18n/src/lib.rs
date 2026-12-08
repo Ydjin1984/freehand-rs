@@ -159,6 +159,11 @@ pub const CATALOG: &[Entry] = &[
         en: "W9  MSI, winget, docs",
     },
     Entry {
+        key: "plan.status.done",
+        ru: "готово",
+        en: "done",
+    },
+    Entry {
         key: "plan.status.wip",
         ru: "в работе",
         en: "in progress",
@@ -172,6 +177,116 @@ pub const CATALOG: &[Entry] = &[
         key: "plan.hint",
         ru: "Подробности и оценки — в PLAN.md",
         en: "Details and estimates are in PLAN.md",
+    },
+    Entry {
+        key: "sessions.empty",
+        ru: "Сессий пока нет.",
+        en: "No sessions yet.",
+    },
+    Entry {
+        key: "sessions.header",
+        ru: "ID                              СОЗДАНА                    ХОДОВ  КАТАЛОГ",
+        en: "ID                              CREATED                    TURNS  CWD",
+    },
+    Entry {
+        key: "sessions.show.title",
+        ru: "Сессия",
+        en: "Session",
+    },
+    Entry {
+        key: "sessions.field.cwd",
+        ru: "каталог",
+        en: "directory",
+    },
+    Entry {
+        key: "sessions.field.created",
+        ru: "создана",
+        en: "created",
+    },
+    Entry {
+        key: "sessions.field.turns",
+        ru: "ходов",
+        en: "turns",
+    },
+    Entry {
+        key: "sessions.field.title",
+        ru: "заголовок",
+        en: "title",
+    },
+    Entry {
+        key: "sessions.imported",
+        ru: "Импортирована сессия",
+        en: "Imported session",
+    },
+    Entry {
+        key: "sessions.messages",
+        ru: "сообщений",
+        en: "messages",
+    },
+    Entry {
+        key: "sessions.warning",
+        ru: "предупреждение:",
+        en: "warning:",
+    },
+    Entry {
+        key: "undo.none",
+        ru: "Нет чекпоинтов.",
+        en: "No checkpoints.",
+    },
+    Entry {
+        key: "undo.no_changes",
+        ru: "Ход не менял файлов.",
+        en: "The turn changed no files.",
+    },
+    Entry {
+        key: "undo.done",
+        ru: "Возвращено:",
+        en: "Restored:",
+    },
+    Entry {
+        key: "undo.conflict",
+        ru: "Конфликт: файлы изменены после хода. Ничего не восстановлено:",
+        en: "Conflict: files changed after the turn. Nothing was restored:",
+    },
+    Entry {
+        key: "undo.no_session",
+        ru: "Нет сессии для текущего каталога; укажите --session.",
+        en: "No session for the current directory; pass --session.",
+    },
+    Entry {
+        key: "undo.list.title",
+        ru: "Чекпоинты:",
+        en: "Checkpoints:",
+    },
+    Entry {
+        key: "undo.open",
+        ru: " (без конца)",
+        en: " (no end)",
+    },
+    Entry {
+        key: "role.user",
+        ru: "вы",
+        en: "you",
+    },
+    Entry {
+        key: "role.assistant",
+        ru: "модель",
+        en: "model",
+    },
+    Entry {
+        key: "role.system",
+        ru: "система",
+        en: "system",
+    },
+    Entry {
+        key: "role.tool",
+        ru: "инструмент",
+        en: "tool",
+    },
+    Entry {
+        key: "role.other",
+        ru: "?",
+        en: "?",
     },
     Entry {
         key: "error.unknown_key",
