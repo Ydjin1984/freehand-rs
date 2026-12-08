@@ -1068,12 +1068,17 @@ fn start_turn(
         })),
         ..AgentConfig::default()
     };
-    let client = ChatClient::with_api(
-        &options.api,
-        options.api_base.clone(),
-        app.model.clone(),
-        options.api_key.clone(),
-    );
+    let (api, base, key) = workspace
+        .resolve(Some(&app.model), None, None)
+        .map(|resolved| (resolved.api, resolved.base_url, resolved.api_key))
+        .unwrap_or_else(|| {
+            (
+                options.api.clone(),
+                options.api_base.clone(),
+                options.api_key.clone(),
+            )
+        });
+    let client = ChatClient::with_api(api, base, app.model.clone(), key);
     let shell_cfg = ShellConfig {
         cwd: workdir,
         timeout: Duration::from_secs(120),
