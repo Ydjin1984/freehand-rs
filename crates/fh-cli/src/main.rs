@@ -616,12 +616,19 @@ async fn run_task_async(cli: &Cli, lang: Lang, task: &str) -> i32 {
 
     let client = ChatClient::new(api_base, model, api_key);
     let executor = ShellExecutor::new(shell_cfg);
+    let config = fh_store::Config::load();
+    let context = fh_core::context_block(
+        &workdir,
+        &fh_store::home(),
+        config.trust == fh_store::Trust::Always,
+    );
     let cfg = AgentConfig {
         max_turns: cli.max_turns,
         transcript_path,
         initial_messages: initial,
         workdir,
         session_dir,
+        context,
         ..AgentConfig::default()
     };
 

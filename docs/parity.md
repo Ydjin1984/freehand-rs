@@ -5,12 +5,12 @@
 
 ## Короткий ответ
 
-Полного паритета нет. Из 13 крупных групп ни одна не закрыта полностью: 7 частично, 6 не начаты.
-По объёму: оригинал — ~19,4 тыс. строк Python + ~12,6 тыс. JavaScript, 147 тестовых файлов и 1315 тестовых функций; порт — ~8,3 тыс. строк Rust и 76 тестов. Это примерно четверть поверхности оригинала.
+Полного паритета нет. Из 13 крупных групп ни одна не закрыта полностью: 9 частично, 4 не начаты.
+По объёму: оригинал — ~19,4 тыс. строк Python + ~12,6 тыс. JavaScript, 147 тестовых файлов и 1315 тестовых функций; порт — ~8,3 тыс. строк Rust и 83 теста. Это примерно четверть поверхности оригинала.
 
 Главное, чего не хватает для поведения «как оригинал»:
 
-1. Контекст первого сообщения: environment, `AGENTS.md`/`CLAUDE.md`, skills, MCP. У нас первое сообщение — только системный промпт и задача.
+1. Контекст первого сообщения: environment, `AGENTS.md`/`CLAUDE.md`, skills — уже есть; MCP-нота ещё нет, статусной строки нет.
 2. Статусная строка после хода (turn, context, tokens, cost, elapsed), которую видит модель.
 3. Провайдеры: Responses, Anthropic, Copilot, Bedrock/Azure/Vertex; у нас только `openai-chat`.
 4. MCP, ACP, skills, пользовательские команды, hooks, trust — нет.
@@ -27,7 +27,7 @@
 | Группа | Оригинал | У нас | Статус |
 |---|---|---|---|
 | Цикл, инструмент, транскрипт | один `bash`, правки транскрипта между ходами, отмена | `shell`/PowerShell, правки между ходами, отмена, Job Object | частично: нет статусной строки, изображений, retry |
-| Контекст первого сообщения | environment + AGENTS/CLAUDE + skills + MCP | только system prompt + задача | нет |
+| Контекст первого сообщения | environment + AGENTS/CLAUDE + skills + MCP | environment + AGENTS/CLAUDE + skills; MCP нет | частично |
 | Метр, стоимость, лимиты | токены, cached, cost, context window, max_cost | usage, шкала, `--context-window`; без cost/cached/лимитов | частично |
 | Сессии | create/resume/fork/rename/export/rm/stats/gc | create/resume/import/undo | частично |
 | TUI | 20 клавиш, 25 слэш-команд, `!`/`@` | основные клавиши, 4 команды | частично |
@@ -35,7 +35,7 @@
 | Провайдеры и вход | Responses, Chat, Anthropic, Copilot + Bedrock/Azure/Vertex; OAuth/ключи | только Chat + ключ из env | частично |
 | MCP | `freehand mcp`, серверы из конфига, tools/call | нет | нет |
 | ACP | ACP v1 over stdio | нет | нет |
-| Skills, команды, hooks, trust | SKILL.md, `/NAME`, `~/.freehand/commands`, pre/post hooks, trust | нет | нет |
+| Skills, команды, hooks, trust | SKILL.md, `/NAME`, `~/.freehand/commands`, pre/post hooks, trust | skills в контексте, `/trust`; команд и hooks нет | частично |
 | Web, desktop, workbench | HTTP+SSE UI, Electron, файлы/git/PTY | нет | нет |
 | Экспорт, stats, gc, trace | HTML/Markdown, токены, очистка, trace запросов | нет | нет |
 | Сборка и обновление | uv/pip, install.sh, desktop installers, `update` | ZIP + скрипт | частично |
@@ -96,13 +96,14 @@
 | Сессии, атомарная запись, resume, undo, импорт Python-сессии | W2, `13, 8 тестов store |
 | TUI: лента веток, две линии, шкала, снимки 80/120/160, ru/en, ASCII | W3, 40 тестов TUI |
 | Поиск `Ctrl-R`/`Ctrl-F`, переходы, редактор, очередь, кэш | W3, живые прогоны |
-| `usage`, шкала, `--context-window`, `/model`, запись токенов | W4-срез, 76 тестов |
+| `usage`, шкала, `--context-window`, `/model`, запись токенов | W4-срез, 83 теста |
+| `<context>`: environment, AGENTS/CLAUDE, skills, `/trust` | живой прогон с mock: `has_context=True`, `has_project=True` |
 
 ## Приоритеты, чтобы догонять
 
 | Приоритет | Работа | Оценка |
 |---|---|---|
-| P0 | `<context>` (environment, AGENTS/CLAUDE, skills, MCP), статусная строка, Responses + retry, изображения | 3–5 дней |
+| P0 | MCP-нота, статусная строка, Responses + retry, изображения; environment/AGENTS/skills уже есть | 2–4 дня |
 | P1 | Остальные клавиши и 21 слэш-команда, `!`, `@`, fork/export/stats, `-c` | 5–7 дней |
 | P2 | MCP, ACP, skills, пользовательские команды, hooks, trust | 8–12 дней |
 | P3 | Web (HTTP+SSE), workbench (файлы/git/PTY), desktop | 30–45 дней |

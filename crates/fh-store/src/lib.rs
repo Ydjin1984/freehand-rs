@@ -4,10 +4,12 @@
 //! session.json совместим с Python-оригиналом, чтобы копию его сессии можно
 //! было импортировать и открыть; снапшоты — собственное хранилище порта.
 
+mod config;
 mod import;
 mod session;
 mod snapshot;
 
+pub use config::{Config, Trust};
 pub use import::ImportReport;
 pub use session::{Session, SessionInfo, SessionRow, Store};
 pub use snapshot::{ChangeRow, SnapshotError, SnapshotId, Snapshots, UndoReport};

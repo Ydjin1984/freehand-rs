@@ -3,9 +3,11 @@
 //! W1: один инструмент `shell`, один провайдер (`openai-chat`), запись
 //! транскрипта в файл прогона. Сессии и undo — W2.
 
+mod context;
 mod events;
 mod message;
 
+pub use context::context_block;
 pub use message::{ContentPart, Message, Role, SessionMeta, ToolCall};
 
 /// Версия ядра.
@@ -82,6 +84,8 @@ pub struct AgentConfig {
     pub session_dir: Option<PathBuf>,
     /// Приёмник расхода токенов (для метра интерфейса).
     pub usage_sink: Option<UsageSink>,
+    /// Контекст первого сообщения: среда, инструкции, skills.
+    pub context: String,
 }
 
 impl Default for AgentConfig {
@@ -94,6 +98,7 @@ impl Default for AgentConfig {
             workdir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             session_dir: None,
             usage_sink: None,
+            context: String::new(),
         }
     }
 }
@@ -231,7 +236,8 @@ pub async fn run_task_with(
     let system_message = json!({ "role": "system", "content": cfg.system_prompt.replace("{transcript_path}", &cfg.transcript_path.display().to_string()).replace("{image_part}", "(image)") });
     // Возобновление: история сессии плюс новая задача; системный промпт уже в ней.
     let mut messages = if cfg.initial_messages.is_empty() {
-        vec![system_message, json!({ "role": "user", "content": task })]
+        let first = format!("{}{}", cfg.context, task);
+        vec![system_message, json!({ "role": "user", "content": first })]
     } else {
         let mut messages = cfg.initial_messages.clone();
         if messages

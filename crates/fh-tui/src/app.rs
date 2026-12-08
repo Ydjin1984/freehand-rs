@@ -72,12 +72,17 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
     } else {
         PathBuf::from(&options.session.info().cwd)
     };
+    let config = fh_store::Config::load();
+    if config.elevate && !is_admin() {
+        return elevate(options.lang);
+    }
     let mut app = App::new(
         options.lang,
         options.model.clone(),
         cwd.display().to_string(),
     );
     app.context_window = options.context_window.filter(|window| *window > 0);
+    app.trust = config.trust;
     let (tx, mut rx) = mpsc::unbounded_channel::<UiEvent>();
     let mut events = EventStream::new();
     let mut tick = tokio::time::interval(Duration::from_millis(50));
@@ -132,6 +137,17 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
                                 terminal = ratatui::init();
                                 let _ = terminal.clear();
                             }
+                            Action::Trust => {
+                                let mut config = fh_store::Config::load();
+                                config.trust = app.trust;
+                                if let Err(err) = config.save() {
+                                    app.note = Some(err.to_string());
+                                }
+                            }
+                            Action::Elevate => match elevate(app.lang) {
+                                Ok(()) => quit = true,
+                                Err(err) => app.note = Some(err),
+                            },
                             Action::None => {}
                         }
                     }
@@ -217,6 +233,8 @@ enum Action {
     Cancel,
     Redraw,
     Editor,
+    Trust,
+    Elevate,
 }
 
 fn handle_key(app: &mut App, key: KeyEvent) -> Action {
@@ -459,6 +477,47 @@ fn slash_command(app: &mut App) -> Action {
     };
     app.input.clear();
     let command = command.trim();
+    if command == "elevate" {
+        return Action::Elevate;
+    }
+    if command == "trust" || command.starts_with("trust ") {
+        let value = command.strip_prefix("trust").unwrap_or("").trim();
+        match value {
+            "" => {
+                app.note = Some(format!(
+                    "{}: {}",
+                    tr(app.lang, "tui.trust"),
+                    if app.trust == fh_store::Trust::Always {
+                        tr(app.lang, "tui.trust.always")
+                    } else {
+                        tr(app.lang, "tui.trust.ask")
+                    }
+                ));
+            }
+            "always" => {
+                app.trust = fh_store::Trust::Always;
+                app.note = Some(format!(
+                    "{}: {}",
+                    tr(app.lang, "tui.trust"),
+                    tr(app.lang, "tui.trust.always")
+                ));
+                return Action::Trust;
+            }
+            "ask" => {
+                app.trust = fh_store::Trust::Ask;
+                app.note = Some(format!(
+                    "{}: {}",
+                    tr(app.lang, "tui.trust"),
+                    tr(app.lang, "tui.trust.ask")
+                ));
+                return Action::Trust;
+            }
+            _ => {
+                app.note = Some(tr(app.lang, "tui.trust.usage").to_string());
+            }
+        }
+        return Action::None;
+    }
     if command == "model" || command.starts_with("model ") {
         let name = command.strip_prefix("model").unwrap_or("").trim();
         if name.is_empty() {
@@ -512,6 +571,49 @@ fn normalize_edited(text: &str) -> String {
     text.trim_end_matches(['\r', '\n']).to_string()
 }
 
+#[cfg(windows)]
+fn is_admin() -> bool {
+    std::process::Command::new("whoami")
+        .args(["/groups", "/fo", "csv", "/nh"])
+        .output()
+        .map(|out| String::from_utf8_lossy(&out.stdout).contains("S-1-16-12288"))
+        .unwrap_or(false)
+}
+
+#[cfg(not(windows))]
+fn is_admin() -> bool {
+    false
+}
+
+#[cfg(windows)]
+fn elevate(lang: Lang) -> Result<(), String> {
+    let prefix = tr(lang, "tui.elevate.failed");
+    let exe = std::env::current_exe().map_err(|err| format!("{prefix}: {err}"))?;
+    let args: Vec<String> = std::env::args()
+        .skip(1)
+        .map(|arg| format!("\"{}\"", arg.replace('"', "\\\"")))
+        .collect();
+    let cwd = std::env::current_dir().map_err(|err| format!("{prefix}: {err}"))?;
+    let script = "if ($env:FH_ARGS) { Start-Process -FilePath $env:FH_EXE -ArgumentList $env:FH_ARGS -Verb RunAs -WorkingDirectory $env:FH_CWD } else { Start-Process -FilePath $env:FH_EXE -Verb RunAs -WorkingDirectory $env:FH_CWD }";
+    let status = std::process::Command::new("powershell")
+        .env("FH_EXE", &exe)
+        .env("FH_ARGS", args.join(" "))
+        .env("FH_CWD", &cwd)
+        .args(["-NoProfile", "-Command", script])
+        .status()
+        .map_err(|err| format!("{prefix}: {err}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{prefix}: UAC"))
+    }
+}
+
+#[cfg(not(windows))]
+fn elevate(lang: Lang) -> Result<(), String> {
+    Err(tr(lang, "tui.elevate.failed").to_string())
+}
+
 fn is_script(program: &str) -> bool {
     let lower = program.to_ascii_lowercase();
     lower.ends_with(".cmd") || lower.ends_with(".bat")
@@ -563,12 +665,18 @@ fn start_turn(
         PathBuf::from(&options.session.info().cwd)
     };
     let usage_tx = tx.clone();
+    let context = fh_core::context_block(
+        &workdir,
+        &fh_store::home(),
+        app.trust == fh_store::Trust::Always,
+    );
     let cfg = AgentConfig {
         max_turns: options.max_turns,
         transcript_path: options.session.transcript_path(),
         initial_messages: messages,
         workdir: workdir.clone(),
         session_dir: Some(options.session.dir().to_path_buf()),
+        context,
         usage_sink: Some(UsageSink::new(move |input_tokens, output_tokens| {
             let _ = usage_tx.send(UiEvent::Usage {
                 input_tokens,
@@ -853,5 +961,42 @@ mod tests {
             Action::None
         );
         assert_eq!(app.input.text(), "/model ");
+    }
+
+    #[test]
+    fn trust_command_switches_policy() {
+        let mut app = App::new(Lang::Ru, "m", "c");
+        app.input.set("/trust ask");
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Enter, KeyModifiers::NONE)),
+            Action::Trust
+        );
+        assert_eq!(app.trust, fh_store::Trust::Ask);
+        app.input.set("/trust");
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Enter, KeyModifiers::NONE)),
+            Action::None
+        );
+        assert!(app
+            .note
+            .as_deref()
+            .unwrap_or_default()
+            .contains("подтверждению"));
+        app.input.set("/trust always");
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Enter, KeyModifiers::NONE)),
+            Action::Trust
+        );
+        assert_eq!(app.trust, fh_store::Trust::Always);
+    }
+
+    #[test]
+    fn elevate_command_is_a_menu_action() {
+        let mut app = App::new(Lang::Ru, "m", "c");
+        app.input.set("/elevate");
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Enter, KeyModifiers::NONE)),
+            Action::Elevate
+        );
     }
 }

@@ -380,8 +380,8 @@ pub const CATALOG: &[Entry] = &[
     },
     Entry {
         key: "tui.help",
-        ru: "Enter — отправить\nEsc — отмена или очистка ввода\nCtrl-C — отмена, без хода — выход\nCtrl-D — выход\nCtrl-G — написать сообщение в редакторе\nCtrl-O — полный вывод вызова\nCtrl-L — перерисовать экран\nPgUp / PgDn — прокрутка ленты\n↑ / ↓ — история ввода\nAlt+Enter / Ctrl-J — перенос строки\n? — эта справка, /quit — выход, /help — справка, /model <имя> — сменить модель",
-        en: "Enter — send\nEsc — stop or clear the input\nCtrl-C — stop; when idle, quit\nCtrl-D — quit\nCtrl-G — write the message in an editor\nCtrl-O — full tool output\nCtrl-L — redraw\nPgUp / PgDn — scroll the feed\n↑ / ↓ — input history\nAlt+Enter / Ctrl-J — new line\n? — this help, /quit — quit, /help — help, /model <name> — switch model",
+        ru: "Enter — отправить\nEsc — отмена или очистка ввода\nCtrl-C — отмена, без хода — выход\nCtrl-D — выход\nCtrl-G — написать сообщение в редакторе\nCtrl-O — полный вывод вызова\nCtrl-L — перерисовать экран\nPgUp / PgDn — прокрутка ленты\n↑ / ↓ — история ввода\nAlt+Enter / Ctrl-J — перенос строки\n? — эта справка\n/quit — выход, /help — справка\n/model <имя> — сменить модель\n/trust — доверие к папкам\n/elevate — перезапуск с UAC",
+        en: "Enter — send\nEsc — stop or clear the input\nCtrl-C — stop; when idle, quit\nCtrl-D — quit\nCtrl-G — write the message in an editor\nCtrl-O — full tool output\nCtrl-L — redraw\nPgUp / PgDn — scroll the feed\n↑ / ↓ — input history\nAlt+Enter / Ctrl-J — new line\n? — this help\n/quit — quit, /help — help\n/model <name> — switch model\n/trust — folder trust\n/elevate — relaunch with UAC",
     },
     Entry {
         key: "tui.editor.failed",
@@ -402,6 +402,31 @@ pub const CATALOG: &[Entry] = &[
         key: "tui.model.set",
         ru: "Модель",
         en: "Model",
+    },
+    Entry {
+        key: "tui.trust",
+        ru: "Доверие",
+        en: "Trust",
+    },
+    Entry {
+        key: "tui.trust.always",
+        ru: "все папки",
+        en: "every folder",
+    },
+    Entry {
+        key: "tui.trust.ask",
+        ru: "только по подтверждению",
+        en: "explicit only",
+    },
+    Entry {
+        key: "tui.trust.usage",
+        ru: "Использование: /trust always|ask",
+        en: "Usage: /trust always|ask",
+    },
+    Entry {
+        key: "tui.elevate.failed",
+        ru: "Не удалось перезапустить с правами администратора",
+        en: "Could not relaunch as administrator",
     },
     Entry {
         key: "tui.search",

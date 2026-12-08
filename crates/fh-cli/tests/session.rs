@@ -140,7 +140,9 @@ fn run_saves_session_and_resume_passes_history() {
             .expect("транскрипт");
     let messages: Vec<Value> = serde_json::from_str(&transcript).expect("json");
     assert_eq!(messages.len(), 3, "system, user, assistant: {transcript}");
-    assert_eq!(messages[1]["content"], "первый вопрос");
+    let first_user = messages[1]["content"].as_str().expect("текст");
+    assert!(first_user.starts_with("<context>"), "{first_user}");
+    assert!(first_user.ends_with("первый вопрос"), "{first_user}");
 
     let second = fh()
         .env("FREEHAND_HOME", &home)

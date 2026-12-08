@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use fh_store::Trust;
 use ratatui::text::Line;
 
 use fh_core::Event;
@@ -309,6 +310,8 @@ pub struct App {
     pub turn_input: u64,
     /// Токены выхода текущего хода.
     pub turn_output: u64,
+    /// Политика доверия к инструкциям проекта.
+    pub trust: Trust,
     /// История отправленного.
     pub history: Vec<String>,
     /// Позиция в истории.
@@ -351,6 +354,7 @@ impl App {
             context_window: None,
             turn_input: 0,
             turn_output: 0,
+            trust: Trust::Always,
             history: Vec::new(),
             history_at: None,
             last_turns: 0,
