@@ -437,3 +437,18 @@ fn menu_overlay() {
         &render_text(&mut app, 100, 20, Theme::default()),
     );
 }
+
+#[test]
+fn markdown_render() {
+    let mut app = App::new(Lang::Ru, "model", "D:\\work");
+    app.begin("md");
+    app.on_event(&Event::TurnStarted { turn_id: 1 });
+    app.on_event(&Event::Result {
+        text: "## Заголовок\n\nТекст с **жирным** и `код`.\n\n```rust\nfn main() {}\n```\n\n- первый\n- второй\n\n> цитата\n\n---\n".to_string(),
+        turns: 1,
+    });
+    check(
+        "markdown_render",
+        &render_text(&mut app, 100, 24, Theme::default()),
+    );
+}

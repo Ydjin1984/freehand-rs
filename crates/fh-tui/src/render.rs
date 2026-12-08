@@ -544,6 +544,321 @@ fn push_prompt(
     }
 }
 
+fn flush_plain(out: &mut Vec<Span<'static>>, text: &mut String, style: Style, theme: Theme) {
+    if text.is_empty() {
+        return;
+    }
+    for part in text.split_inclusive(|ch: char| ch.is_whitespace()) {
+        let word = part.trim_end();
+        if word.is_empty() {
+            out.push(Span::styled(part.to_string(), style));
+        } else if path_like(word) {
+            out.push(Span::styled(word.to_string(), path_style(theme)));
+            let tail = &part[word.len()..];
+            if !tail.is_empty() {
+                out.push(Span::styled(tail.to_string(), style));
+            }
+        } else {
+            out.push(Span::styled(part.to_string(), style));
+        }
+    }
+    text.clear();
+}
+
+fn path_style(theme: Theme) -> Style {
+    if theme.color {
+        Style::new()
+            .fg(Color::LightCyan)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::new().add_modifier(Modifier::BOLD)
+    }
+}
+
+fn inline_spans(text: &str, base: Style, theme: Theme) -> Vec<Span<'static>> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let mut plain = String::new();
+    let mut index = 0usize;
+    while index < chars.len() {
+        let rest = &chars[index..];
+        if chars[index] == '\\' && index + 1 < chars.len() {
+            plain.push(chars[index + 1]);
+            index += 2;
+            continue;
+        }
+        if chars[index] == '`' {
+            if let Some(end) = rest.iter().skip(1).position(|ch| *ch == '`') {
+                flush_plain(&mut out, &mut plain, base, theme);
+                let code: String = rest[1..1 + end].iter().collect();
+                let style = if theme.color {
+                    Style::new().fg(Color::Yellow)
+                } else {
+                    base.add_modifier(Modifier::BOLD)
+                };
+                out.push(Span::styled(code, style));
+                index += end + 2;
+                continue;
+            }
+        }
+        if rest.starts_with(&['*', '*']) {
+            if let Some(end) = find_pair(&rest[2..], '*', '*') {
+                flush_plain(&mut out, &mut plain, base, theme);
+                let inner: String = rest[2..2 + end].iter().collect();
+                out.push(Span::styled(inner, base.add_modifier(Modifier::BOLD)));
+                index += end + 4;
+                continue;
+            }
+        }
+        if rest.starts_with(&['_', '_']) {
+            if let Some(end) = find_pair(&rest[2..], '_', '_') {
+                flush_plain(&mut out, &mut plain, base, theme);
+                let inner: String = rest[2..2 + end].iter().collect();
+                out.push(Span::styled(inner, base.add_modifier(Modifier::BOLD)));
+                index += end + 4;
+                continue;
+            }
+        }
+        if chars[index] == '*' {
+            if let Some(end) = rest[1..].iter().position(|ch| *ch == '*') {
+                flush_plain(&mut out, &mut plain, base, theme);
+                let inner: String = rest[1..1 + end].iter().collect();
+                out.push(Span::styled(inner, base.add_modifier(Modifier::ITALIC)));
+                index += end + 2;
+                continue;
+            }
+        }
+        if chars[index] == '[' {
+            if let Some(close) = rest.iter().position(|ch| *ch == ']') {
+                if rest.get(close + 1) == Some(&'(') {
+                    if let Some(end) = rest[close + 2..].iter().position(|ch| *ch == ')') {
+                        flush_plain(&mut out, &mut plain, base, theme);
+                        let label: String = rest[1..close].iter().collect();
+                        let style = if theme.color {
+                            Style::new()
+                                .fg(Color::LightBlue)
+                                .add_modifier(Modifier::UNDERLINED)
+                        } else {
+                            base.add_modifier(Modifier::UNDERLINED)
+                        };
+                        out.push(Span::styled(label, style));
+                        index += close + 2 + end + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        plain.push(chars[index]);
+        index += 1;
+    }
+    flush_plain(&mut out, &mut plain, base, theme);
+    out
+}
+
+fn find_pair(chars: &[char], first: char, second: char) -> Option<usize> {
+    let mut index = 0usize;
+    while index + 1 < chars.len() {
+        if chars[index] == first && chars[index + 1] == second {
+            return Some(index);
+        }
+        index += 1;
+    }
+    None
+}
+
+fn wrap_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<Line<'static>> {
+    if width == 0 {
+        return Vec::new();
+    }
+    let mut lines = Vec::new();
+    let mut line_spans: Vec<Span> = Vec::new();
+    let mut text = String::new();
+    let mut style = Style::new();
+    let mut used = 0usize;
+    let mut has_content = false;
+
+    fn flush_text(line_spans: &mut Vec<Span>, text: &mut String, style: Style) {
+        if !text.is_empty() {
+            line_spans.push(Span::styled(std::mem::take(text), style));
+        }
+    }
+    for span in spans {
+        let span_style = span.style;
+        for ch in span.content.chars() {
+            let w = UnicodeWidthChar::width(ch).unwrap_or(0);
+            if used + w > width && has_content {
+                flush_text(&mut line_spans, &mut text, style);
+                lines.push(Line::from(std::mem::take(&mut line_spans)));
+                used = 0;
+            }
+            if span_style != style {
+                flush_text(&mut line_spans, &mut text, style);
+                style = span_style;
+            }
+            text.push(ch);
+            used += w;
+            has_content = true;
+        }
+    }
+    flush_text(&mut line_spans, &mut text, style);
+    if !line_spans.is_empty() {
+        lines.push(Line::from(line_spans));
+    }
+    if lines.is_empty() {
+        lines.push(Line::default());
+    }
+    lines
+}
+
+const FENCE: &str = "```";
+
+fn markdown_lines(text: &str, width: usize, theme: Theme) -> Vec<Line<'static>> {
+    let mut out = Vec::new();
+    let mut code = false;
+    let code_style = if theme.color {
+        Style::new().fg(Color::LightGreen)
+    } else {
+        Style::new().add_modifier(Modifier::DIM)
+    };
+    for raw in text.split('\n') {
+        let trimmed = raw.trim_start();
+        if code {
+            if trimmed.starts_with(FENCE) {
+                code = false;
+                continue;
+            }
+            let prefix = "  ";
+            let body_width = width.saturating_sub(2).max(1);
+            for line in wrap_spans(vec![Span::styled(raw.to_string(), code_style)], body_width) {
+                let mut spans = vec![Span::styled(prefix.to_string(), code_style)];
+                spans.extend(line.spans);
+                out.push(Line::from(spans));
+            }
+            continue;
+        }
+        if trimmed.starts_with(FENCE) {
+            code = true;
+            continue;
+        }
+        if trimmed.is_empty() {
+            out.push(Line::default());
+            continue;
+        }
+        let level = trimmed.chars().take_while(|ch| *ch == '#').count();
+        if level > 0 && trimmed.chars().nth(level) == Some(' ') {
+            let content = trimmed[level + 1..].trim_start();
+            let (marker, color) = match level {
+                1 => ("■ ", Color::LightCyan),
+                2 => ("▪ ", Color::Cyan),
+                _ => ("› ", Color::LightBlue),
+            };
+            let marker = if theme.ascii {
+                match level {
+                    1 => "# ",
+                    2 => "## ",
+                    _ => "### ",
+                }
+            } else {
+                marker
+            };
+            let base = if theme.color {
+                Style::new().fg(color).add_modifier(Modifier::BOLD)
+            } else {
+                Style::new().add_modifier(Modifier::BOLD)
+            };
+            let body_width = width.saturating_sub(width_of(marker)).max(1);
+            for (index, line) in wrap_spans(inline_spans(content, base, theme), body_width)
+                .into_iter()
+                .enumerate()
+            {
+                let prefix = if index == 0 { marker } else { "  " };
+                let mut spans = vec![Span::styled(prefix.to_string(), base)];
+                spans.extend(line.spans);
+                out.push(Line::from(spans));
+            }
+            continue;
+        }
+        if is_rule(trimmed) {
+            let rule = if theme.ascii {
+                "-".repeat(width)
+            } else {
+                "─".repeat(width)
+            };
+            out.push(Line::from(Span::styled(rule, dim(theme))));
+            continue;
+        }
+        if trimmed.starts_with('>') {
+            let content = trimmed.trim_start_matches('>').trim_start();
+            let prefix = if theme.ascii { "| " } else { "│ " };
+            let body_width = width.saturating_sub(2).max(1);
+            let base = dim(theme).add_modifier(Modifier::ITALIC);
+            for (index, line) in wrap_spans(inline_spans(content, base, theme), body_width)
+                .into_iter()
+                .enumerate()
+            {
+                let prefix = if index == 0 { prefix } else { "  " };
+                let mut spans = vec![Span::styled(prefix.to_string(), base)];
+                spans.extend(line.spans);
+                out.push(Line::from(spans));
+            }
+            continue;
+        }
+        if let Some((prefix, content)) = list_item(raw) {
+            let indent = raw.len().saturating_sub(trimmed.len());
+            let prefix_width = width_of(&prefix) + indent;
+            let body_width = width.saturating_sub(prefix_width).max(1);
+            for (index, line) in wrap_spans(inline_spans(&content, Style::new(), theme), body_width)
+                .into_iter()
+                .enumerate()
+            {
+                let mut spans = vec![Span::raw(" ".repeat(indent))];
+                if index == 0 {
+                    spans.push(Span::styled(prefix.clone(), extra(theme, Color::Yellow)));
+                } else {
+                    spans.push(Span::raw(" ".repeat(width_of(&prefix))));
+                }
+                spans.extend(line.spans);
+                out.push(Line::from(spans));
+            }
+            continue;
+        }
+        out.extend(wrap_spans(inline_spans(raw, Style::new(), theme), width));
+    }
+    if out.is_empty() {
+        out.push(Line::default());
+    }
+    out
+}
+
+fn is_rule(text: &str) -> bool {
+    let text = text.trim();
+    text.len() >= 3
+        && (text.chars().all(|ch| ch == '-')
+            || text.chars().all(|ch| ch == '*')
+            || text.chars().all(|ch| ch == '_'))
+}
+
+fn list_item(raw: &str) -> Option<(String, String)> {
+    let trimmed = raw.trim_start();
+    for marker in ["- ", "* ", "+ "] {
+        if let Some(content) = trimmed.strip_prefix(marker) {
+            let bullet = if marker == "- " { "• " } else { marker };
+            return Some((bullet.to_string(), content.to_string()));
+        }
+    }
+    let digits: String = trimmed
+        .chars()
+        .take_while(|ch| ch.is_ascii_digit())
+        .collect();
+    if !digits.is_empty() {
+        let rest = &trimmed[digits.len()..];
+        if let Some(content) = rest.strip_prefix(". ") {
+            return Some((format!("{digits}. "), content.to_string()));
+        }
+    }
+    None
+}
+
 fn push_assistant(
     out: &mut Vec<Line<'static>>,
     app: &App,
@@ -561,24 +876,19 @@ fn push_assistant(
         format!("{pipe}   ")
     };
     let text_width = width.saturating_sub(width_of(&first_prefix)).max(1);
-    let lines = wrap(text, text_width);
-    for (index, line) in lines.into_iter().enumerate() {
-        if index == 0 {
-            let mut spans = vec![Span::styled(
-                first_prefix.clone(),
-                extra(theme, Color::Cyan),
-            )];
-            spans.extend(styled_text(&line, theme).spans);
-            out.push(Line::from(spans));
+    for (index, line) in markdown_lines(text, text_width, theme)
+        .into_iter()
+        .enumerate()
+    {
+        let mut spans = vec![if index == 0 {
+            Span::styled(first_prefix.clone(), extra(theme, Color::Cyan))
         } else {
-            let mut spans = vec![Span::styled(cont_prefix.clone(), dim(theme))];
-            spans.extend(styled_text(&line, theme).spans);
-            out.push(Line::from(spans));
-        }
+            Span::styled(cont_prefix.clone(), dim(theme))
+        }];
+        spans.extend(line.spans);
+        out.push(Line::from(spans));
     }
-    let _ = app;
 }
-
 fn push_tool(
     out: &mut Vec<Line<'static>>,
     app: &App,

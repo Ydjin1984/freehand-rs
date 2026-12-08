@@ -6,7 +6,7 @@
 ## Короткий ответ
 
 Полного паритета нет. Из 13 крупных групп ни одна не закрыта полностью: 10 частично, 3 не начаты.
-По объёму: оригинал — ~19,4 тыс. строк Python + ~12,6 тыс. JavaScript, 147 тестовых файлов и 1315 тестовых функций; порт — ~8,3 тыс. строк Rust и 101 тест. Это примерно четверть поверхности оригинала.
+По объёму: оригинал — ~19,4 тыс. строк Python + ~12,6 тыс. JavaScript, 147 тестовых файлов и 1315 тестовых функций; порт — ~8,3 тыс. строк Rust и 102 теста. Это примерно четверть поверхности оригинала.
 
 Главное, чего не хватает для поведения «как оригинал»:
 
@@ -89,9 +89,9 @@
 | Цикл `turn_started → tool_start → tool_end → text → result` на mock | `tests/parity`, фикстура 0.1.3, `compare.js` |
 | `shell` вместо `bash` и Job Object на Windows | `fh-shell`, отдельные тесты; осознанное отличие порта |
 | Сессии, атомарная запись, resume, undo, импорт Python-сессии | W2, §13, 8 тестов store |
-| TUI: лента веток, две линии, шкала, снимки 80/120/160, ru/en, ASCII | W3, 47 тестов TUI |
+| TUI: лента веток, две линии, шкала, снимки 80/120/160, ru/en, ASCII | W3, 48 тестов TUI |
 | Поиск `Ctrl-R`/`Ctrl-F`, переходы, редактор, очередь, кэш | W3, живые прогоны |
-| `usage`, шкала, `--context-window`, `/model`, запись токенов | W4-срез, 101 тест |
+| `usage`, шкала, `--context-window`, `/model`, запись токенов | W4-срез, 102 теста |
 | Anthropic Messages: текст, инструменты, изображения | живой `deepseek-flash`: `Say OK` → `OK`, shell tool → `Get-Location` |
 | `<context>`: environment, AGENTS/CLAUDE, skills, `/trust` | живой прогон с mock: `has_context=True`, `has_project=True` |
 | `[harness]` статусная строка после хода | тест parity: `[harness] turn 1`, `turn 2` |
@@ -99,6 +99,7 @@
 | изображения: CLI `--image` и TUI `Ctrl-V` | живой запрос: `type=text`, `type=image_url` |
 | MCP HTTP: `tools`/`call` + `<mcp>`-нота | живой `context7`: `resolve-library-id` вернул `/tokio-rs/tokio` |
 | TUI UX: меню `/`, mouse scroll, клики по файлам, Shift+Enter, Ctrl-V text/image | снимки `menu_overlay`, `input_path`, `input_paste`; живой ввод |
+| Markdown-рендер ответов | снимок `markdown_render`: заголовки, **жирный**, `код`, блоки, списки, цитаты, правила |
 
 ## Приоритеты, чтобы догонять
 
