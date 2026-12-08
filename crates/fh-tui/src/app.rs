@@ -1011,6 +1011,33 @@ fn slash_command(app: &mut App) -> Action {
     if command == "elevate" {
         return Action::Elevate;
     }
+    if command == "logout" || command.starts_with("logout ") {
+        let provider = command.strip_prefix("logout").unwrap_or("").trim();
+        if provider.is_empty() {
+            app.note = Some("Использование: /logout <provider>".to_string());
+        } else {
+            app.note = Some(match fh_store::AuthStore::new().remove(provider) {
+                Ok(()) => format!("Ключ удалён: {provider}"),
+                Err(err) => format!("Logout: {err}"),
+            });
+        }
+        return Action::None;
+    }
+    if command == "login" || command.starts_with("login ") {
+        let rest = command.strip_prefix("login").unwrap_or("").trim();
+        let mut parts = rest.splitn(2, char::is_whitespace);
+        let provider = parts.next().unwrap_or("").trim();
+        let key = parts.next().unwrap_or("").trim();
+        if provider.is_empty() || key.is_empty() {
+            app.note = Some("Использование: /login <provider> <api-key>".to_string());
+        } else {
+            app.note = Some(match fh_store::AuthStore::new().set(provider, key) {
+                Ok(()) => format!("Ключ сохранён: {provider}"),
+                Err(err) => format!("Login: {err}"),
+            });
+        }
+        return Action::None;
+    }
     if command == "effort" || command.starts_with("effort ") {
         let value = command.strip_prefix("effort").unwrap_or("").trim();
         if value.is_empty() {

@@ -112,6 +112,8 @@ flowchart TB
 | `/fork` | создать ветку текущей сессии (копия транскрипта) |
 | `/effort <low|medium|high>` | уровень reasoning для следующих запросов |
 | `/thinking [on|off]` | включить/выключить thinking |
+| `/login <provider> <key>` | сохранить ключ в `auth.json` |
+| `/logout <provider>` | удалить ключ |
 | `/export` | экспорт сессии в `fh-export-*.md` |
 | `/rename <имя>` | переименовать сессию |
 | `/copy` | скопировать последний ответ |

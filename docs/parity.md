@@ -67,7 +67,7 @@
 | `Alt-P` как picker | у нас только подстановка `/model ` |
 
 Команды: у оригинала 25 (`/model`, `/effort`, `/thinking`, `/theme`, `/resume`, `/init`, `/review`, `/context`, `/skills`, `/diff`, `/undo`, `/copy`, `/fork`, `/vim`, `/mouse`, `/export`, `/status`, `/usage`, `/new`, `/rename`, `/mcp`, `/login`, `/logout`, `/help`, `/quit`).
-У нас 25: `/quit`, `/exit`, `/help`, `/model`, `/trust`, `/elevate`, `/status`, `/usage`, `/mcp`, `/skills`, `/copy`, `/diff`, `/init`, `/review`, `/context`, `/theme`, `/mouse`, `/export`, `/rename`, `/new`, `/undo`, `/resume`, `/fork`, `/effort`, `/thinking`. `@`-файлы, `!`/`!!` и `Esc Esc` уже есть; нет автодополнения слэш-команд и пользовательских команд.
+У нас 27: `/quit`, `/exit`, `/help`, `/model`, `/trust`, `/elevate`, `/status`, `/usage`, `/mcp`, `/skills`, `/copy`, `/diff`, `/init`, `/review`, `/context`, `/theme`, `/mouse`, `/export`, `/rename`, `/new`, `/undo`, `/resume`, `/fork`, `/effort`, `/thinking`, `/login`, `/logout`. `@`-файлы, `!`/`!!` и `Esc Esc` уже есть; нет автодополнения слэш-команд и пользовательских команд.
 
 ## Модельный контекст: самый важный разрыв
 
