@@ -541,6 +541,44 @@ mod tests {
         assert_eq!(r.outcome, Outcome::Cancelled);
     }
 
+    fn process_alive(pid: u32) -> bool {
+        let out = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output();
+        match out {
+            Ok(out) => String::from_utf8_lossy(&out.stdout).contains(&pid.to_string()),
+            Err(_) => false,
+        }
+    }
+
+    #[tokio::test]
+    async fn timeout_kills_grandchild() {
+        if !have_pwsh() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("fh-tree-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("каталог");
+        let pid_file = dir.join("child.pid");
+        let script = format!(
+            "$p = Start-Process -FilePath pwsh -ArgumentList '-NoProfile','-Command','Start-Sleep 30' -PassThru; \
+             $p.Id | Out-File -FilePath '{}' -Encoding ascii; Start-Sleep 30",
+            pid_file.display()
+        );
+
+        let mut c = cfg();
+        c.timeout = Duration::from_millis(1500);
+        c.cwd = dir.clone();
+        let r = run(&script, &c, CancellationToken::new()).await;
+        assert_eq!(r.outcome, Outcome::TimedOut);
+
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        let pid_text = std::fs::read_to_string(&pid_file).unwrap_or_default();
+        let pid: u32 = pid_text.trim().parse().unwrap_or(0);
+        assert!(pid > 0, "pid внука не записан: {pid_text:?}");
+        assert!(!process_alive(pid), "внук {pid} жив после таймаута");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn output_is_truncated_without_hanging() {
         if !have_pwsh() {

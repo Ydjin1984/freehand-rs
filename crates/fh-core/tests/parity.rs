@@ -225,3 +225,73 @@ async fn broken_stream_before_tool_call_does_not_execute() {
         "обрыв без tool_call завершает ход текстом: {result:?}"
     );
 }
+
+#[tokio::test]
+async fn bad_tool_arguments_do_not_panic_or_execute() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let broken = serde_json::json!({
+        "choices": [{
+            "delta": {
+                "tool_calls": [{
+                    "index": 0,
+                    "id": "call_bad",
+                    "function": { "name": "shell", "arguments": "{not json" }
+                }]
+            }
+        }]
+    });
+    let first = format!("data: {broken}\n\ndata: [DONE]\n\n");
+    let second = serde_json::json!({
+        "choices": [{ "delta": { "content": "аргументы неверны" } }]
+    });
+    let second = format!("data: {second}\n\ndata: [DONE]\n\n");
+
+    let server = tokio::spawn(serve(listener, vec![first, second]));
+
+    let client = ChatClient::new(format!("http://{addr}/v1"), "test-model", None);
+    let executor = FakeExecutor {
+        stdout: "hi\n".into(),
+    };
+    let cfg = AgentConfig {
+        max_turns: 4,
+        transcript_path: std::env::temp_dir().join(format!("fh-bad-{}.json", std::process::id())),
+        ..AgentConfig::default()
+    };
+
+    let mut executed = false;
+    let mut denied = false;
+    let mut collect = |event: &SeqEvent| {
+        if matches!(event.event, Event::ToolStarted { .. }) {
+            executed = true;
+        }
+        if let Event::ToolFinished {
+            outcome, reason, ..
+        } = &event.event
+        {
+            if outcome == "denied" && reason.as_deref() == Some("bad_arguments") {
+                denied = true;
+            }
+        }
+    };
+
+    let text = run_task(
+        &client,
+        &executor,
+        &cfg,
+        "сломай аргументы",
+        CancellationToken::new(),
+        &mut collect,
+    )
+    .await
+    .expect("прогон не должен падать");
+
+    server.abort();
+    assert!(
+        !executed,
+        "инструмент не должен запускаться с битыми аргументами"
+    );
+    assert!(denied, "ожидалось denied/bad_arguments");
+    assert_eq!(text, "аргументы неверны");
+}
