@@ -1,5 +1,6 @@
 //! Состояние TUI и форматы строк: ветки, вызовы, шкала контекста.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use fh_core::Event;
@@ -275,6 +276,10 @@ pub struct App {
     pub last_turns: u32,
     /// Служебная подсказка.
     pub note: Option<String>,
+    /// Сообщения, отправленные во время хода.
+    pub queued: VecDeque<String>,
+    /// Открыта справка по клавишам.
+    pub show_help: bool,
 }
 impl App {
     /// Новое состояние.
@@ -297,6 +302,8 @@ impl App {
             history_at: None,
             last_turns: 0,
             note: None,
+            queued: VecDeque::new(),
+            show_help: false,
         }
     }
 
@@ -552,6 +559,28 @@ impl App {
             self.history.push(prompt.to_string());
         }
         self.history_at = None;
+    }
+
+    /// Поставить сообщение в очередь до конца текущего хода.
+    pub fn queue(&mut self, prompt: &str) {
+        if !prompt.trim().is_empty() {
+            self.queued.push_back(prompt.to_string());
+        }
+    }
+
+    /// Взять следующее сообщение из очереди.
+    pub fn pop_queued(&mut self) -> Option<String> {
+        self.queued.pop_front()
+    }
+
+    /// Сколько сообщений ждёт.
+    pub fn queued_len(&self) -> usize {
+        self.queued.len()
+    }
+
+    /// Очистить очередь.
+    pub fn clear_queue(&mut self) {
+        self.queued.clear();
     }
 }
 

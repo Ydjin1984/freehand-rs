@@ -96,6 +96,18 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
                                     cancel = start_turn(&mut app, &options, &tx, &prompt);
                                 }
                             }
+                            Action::Queue => {
+                                let prompt = app.input.text();
+                                if !prompt.trim().is_empty() {
+                                    app.input.clear();
+                                    app.queue(&prompt);
+                                    app.note = Some(format!(
+                                        "{}: {}",
+                                        tr(app.lang, "tui.queued"),
+                                        app.queued_len()
+                                    ));
+                                }
+                            }
                             Action::Cancel => {
                                 if let Some(token) = &cancel {
                                     token.cancel();
@@ -117,9 +129,32 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
                 }
             }
             Some(event) = rx.recv() => {
-                apply(&mut app, event, &options.session);
+                let mut batch = vec![event];
                 while let Ok(event) = rx.try_recv() {
-                    apply(&mut app, event, &options.session);
+                    batch.push(event);
+                }
+                for event in batch {
+                    match event {
+                        UiEvent::Done(result) => {
+                            let turns = app.last_turns;
+                            let ok = result.is_ok();
+                            if ok && turns > 0 {
+                                let _ = options.session.record_turn(turns);
+                            }
+                            app.finish(result);
+                            if ok {
+                                if let Some(prompt) = app.pop_queued() {
+                                    cancel = start_turn(&mut app, &options, &tx, &prompt);
+                                } else {
+                                    cancel = None;
+                                }
+                            } else {
+                                app.clear_queue();
+                                cancel = None;
+                            }
+                        }
+                        other => apply(&mut app, other, &options.session),
+                    }
                 }
             }
             _ = tick.tick(), if app.running => {}
@@ -154,6 +189,7 @@ enum Action {
     None,
     Quit,
     Submit,
+    Queue,
     Cancel,
     Redraw,
 }
@@ -161,7 +197,44 @@ enum Action {
 fn handle_key(app: &mut App, key: KeyEvent) -> Action {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let alt = key.modifiers.contains(KeyModifiers::ALT);
+    if app.show_help {
+        app.show_help = false;
+        if key.code == KeyCode::Char('c') && ctrl {
+            return Action::Quit;
+        }
+        return Action::None;
+    }
     match key.code {
+        // Некоторые терминалы (и ConPTY) отдают управляющие байты как символы.
+        KeyCode::Char('\u{3}') => {
+            if app.running {
+                Action::Cancel
+            } else {
+                Action::Quit
+            }
+        }
+        KeyCode::Char('\u{4}') => Action::Quit,
+        KeyCode::Char('\u{c}') => Action::Redraw,
+        KeyCode::Char('\u{f}') => {
+            app.toggle_expand();
+            Action::None
+        }
+        KeyCode::Char('\u{1b}') => {
+            if app.running {
+                Action::Cancel
+            } else {
+                app.input.clear();
+                Action::None
+            }
+        }
+        KeyCode::Char('\n') => {
+            app.input.push('\n');
+            Action::None
+        }
+        KeyCode::Char('\u{7f}') => {
+            app.input.backspace();
+            Action::None
+        }
         KeyCode::Char('c') if ctrl => {
             if app.running {
                 Action::Cancel
@@ -185,8 +258,12 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
         }
         KeyCode::Enter => {
             if app.running {
-                app.note = Some(tr(app.lang, "tui.busy").to_string());
-                Action::None
+                if app.input.is_empty() {
+                    app.note = Some(tr(app.lang, "tui.busy").to_string());
+                    Action::None
+                } else {
+                    Action::Queue
+                }
             } else {
                 Action::Submit
             }
@@ -238,6 +315,10 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
         }
         KeyCode::PageDown => {
             app.page_down(10);
+            Action::None
+        }
+        KeyCode::Char('?') if !ctrl && !alt && app.input.is_empty() && !app.running => {
+            app.show_help = true;
             Action::None
         }
         KeyCode::Char(ch) if !ctrl && !alt => {
@@ -316,4 +397,107 @@ fn start_turn(
         let _ = tx.send(UiEvent::Done(result.map_err(|err| err.to_string())));
     });
     Some(cancel)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
+        KeyEvent::new(code, modifiers)
+    }
+
+    #[test]
+    fn raw_control_bytes_quit_and_cancel() {
+        let mut app = App::new(Lang::Ru, "m", "c");
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Char('\u{4}'), KeyModifiers::NONE)),
+            Action::Quit
+        );
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Char('\u{3}'), KeyModifiers::NONE)),
+            Action::Quit
+        );
+        app.running = true;
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Char('\u{3}'), KeyModifiers::NONE)),
+            Action::Cancel
+        );
+    }
+
+    #[test]
+    fn escape_clears_input_when_idle() {
+        let mut app = App::new(Lang::Ru, "m", "c");
+        app.input.insert_str("черновик");
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Char('\u{1b}'), KeyModifiers::NONE)),
+            Action::None
+        );
+        assert!(app.input.is_empty());
+        app.running = true;
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Char('\u{1b}'), KeyModifiers::NONE)),
+            Action::Cancel
+        );
+    }
+
+    #[test]
+    fn enter_submits_only_when_idle() {
+        let mut app = App::new(Lang::Ru, "m", "c");
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Enter, KeyModifiers::NONE)),
+            Action::Submit
+        );
+        app.running = true;
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Enter, KeyModifiers::NONE)),
+            Action::None
+        );
+        assert!(app.note.is_some());
+    }
+
+    #[test]
+    fn raw_delete_removes_a_char() {
+        let mut app = App::new(Lang::Ru, "m", "c");
+        app.input.insert_str("ab");
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Char('\u{7f}'), KeyModifiers::NONE)),
+            Action::None
+        );
+        assert_eq!(app.input.text(), "a");
+    }
+
+    #[test]
+    fn enter_queues_a_message_while_a_turn_runs() {
+        let mut app = App::new(Lang::Ru, "m", "c");
+        app.running = true;
+        app.input.insert_str("следующее");
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Enter, KeyModifiers::NONE)),
+            Action::Queue
+        );
+        app.queue("следующее");
+        assert_eq!(app.queued_len(), 1);
+        assert_eq!(app.pop_queued().as_deref(), Some("следующее"));
+        assert_eq!(app.queued_len(), 0);
+    }
+
+    #[test]
+    fn question_mark_opens_help_only_on_empty_input() {
+        let mut app = App::new(Lang::Ru, "m", "c");
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Char('?'), KeyModifiers::NONE)),
+            Action::None
+        );
+        assert!(app.show_help);
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Esc, KeyModifiers::NONE)),
+            Action::None
+        );
+        assert!(!app.show_help);
+        app.input.insert_str("x");
+        handle_key(&mut app, key(KeyCode::Char('?'), KeyModifiers::NONE));
+        assert!(!app.show_help);
+        assert_eq!(app.input.text(), "x?");
+    }
 }

@@ -355,3 +355,13 @@ fn scroll_position_survives_new_output() {
     let _ = render_text_at(&mut app, 80, 8, Theme::default(), now);
     assert_eq!(app.scroll, before, "позиция прокрутки сдвинулась");
 }
+
+#[test]
+fn help_overlay() {
+    let mut app = sample(Lang::Ru);
+    app.show_help = true;
+    check(
+        "help_overlay",
+        &render_text(&mut app, 120, 30, Theme::default()),
+    );
+}

@@ -369,6 +369,21 @@ pub const CATALOG: &[Entry] = &[
         en: "A turn is running: wait for it or press Esc",
     },
     Entry {
+        key: "tui.queued",
+        ru: "В очереди",
+        en: "Queued",
+    },
+    Entry {
+        key: "tui.help.title",
+        ru: "Клавиши",
+        en: "Keys",
+    },
+    Entry {
+        key: "tui.help",
+        ru: "Enter — отправить\nEsc — отмена или очистка ввода\nCtrl-C — отмена, без хода — выход\nCtrl-D — выход\nCtrl-O — полный вывод вызова\nCtrl-L — перерисовать экран\nPgUp / PgDn — прокрутка ленты\n↑ / ↓ — история ввода\nAlt+Enter / Ctrl-J — перенос строки\n? — эта справка",
+        en: "Enter — send\nEsc — stop or clear the input\nCtrl-C — stop; when idle, quit\nCtrl-D — quit\nCtrl-O — full tool output\nCtrl-L — redraw\nPgUp / PgDn — scroll the feed\n↑ / ↓ — input history\nAlt+Enter / Ctrl-J — new line\n? — this help",
+    },
+    Entry {
         key: "error.unknown_key",
         ru: "неизвестный ключ строки",
         en: "unknown string key",

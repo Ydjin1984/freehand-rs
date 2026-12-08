@@ -2,10 +2,10 @@
 
 use std::time::Instant;
 
-use ratatui::layout::{Constraint, Layout, Position};
+use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::Frame;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -58,13 +58,44 @@ pub fn render_at(frame: &mut Frame, app: &mut App, theme: Theme, now: Instant) {
     frame.render_widget(Paragraph::new(rule(theme, width)), layout[4]);
     frame.render_widget(Paragraph::new(status_line(app, theme, width)), layout[5]);
 
-    let (line_index, column) = input_cursor(app, width);
-    let x = layout[3].x + column as u16;
-    let y = layout[3].y + line_index as u16;
-    frame.set_cursor_position(Position::new(
-        x.min(area.width.saturating_sub(1)),
-        y.min(area.height.saturating_sub(1)),
-    ));
+    if !app.show_help {
+        let (line_index, column) = input_cursor(app, width);
+        let x = layout[3].x + column as u16;
+        let y = layout[3].y + line_index as u16;
+        frame.set_cursor_position(Position::new(
+            x.min(area.width.saturating_sub(1)),
+            y.min(area.height.saturating_sub(1)),
+        ));
+    }
+
+    if app.show_help {
+        let popup = centered_rect(72, 60, area);
+        frame.render_widget(Clear, popup);
+        let lines: Vec<Line> = tr(app.lang, "tui.help")
+            .lines()
+            .map(|line| Line::from(line.to_string()))
+            .collect();
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title(tr(app.lang, "tui.help.title"));
+        frame.render_widget(Paragraph::new(lines).block(block), popup);
+    }
+}
+
+fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
+    let vertical = Layout::vertical([
+        Constraint::Percentage((100 - percent_y) / 2),
+        Constraint::Percentage(percent_y),
+        Constraint::Percentage((100 - percent_y) / 2),
+    ])
+    .split(area);
+    let horizontal = Layout::horizontal([
+        Constraint::Percentage((100 - percent_x) / 2),
+        Constraint::Percentage(percent_x),
+        Constraint::Percentage((100 - percent_x) / 2),
+    ])
+    .split(vertical[1]);
+    horizontal[1]
 }
 
 fn extra(theme: Theme, color: Color) -> Style {
