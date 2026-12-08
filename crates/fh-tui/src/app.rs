@@ -463,7 +463,7 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
                 app.menu = None;
                 let no_args = [
                     "help", "quit", "exit", "status", "usage", "mcp", "skills", "copy", "diff",
-                    "init", "review", "context", "theme", "mouse", "export", "new", "undo",
+                    "init", "review", "context", "theme", "mouse", "export", "new", "undo", "fork",
                 ];
                 if no_args.contains(&command.as_str()) {
                     app.input.set(&format!("/{command}"));
@@ -1010,6 +1010,29 @@ fn slash_command(app: &mut App) -> Action {
     let command = command.trim();
     if command == "elevate" {
         return Action::Elevate;
+    }
+    if command == "fork" {
+        let source = app.session_dir.join("transcript.json");
+        let transcript = std::fs::read_to_string(&source).unwrap_or_else(|_| "[]".to_string());
+        let messages: serde_json::Value =
+            serde_json::from_str(&transcript).unwrap_or_else(|_| serde_json::json!([]));
+        let cwd = PathBuf::from(&app.cwd);
+        match fh_store::Store::new().create(&cwd, None, Some(&app.model), true) {
+            Ok(session) => {
+                if let Err(err) = std::fs::write(
+                    session.transcript_path(),
+                    serde_json::to_string_pretty(&messages).unwrap_or_default(),
+                ) {
+                    app.note = Some(format!("Fork: {err}"));
+                } else {
+                    let id = session.info().id.clone();
+                    app.reset_session(session);
+                    app.note = Some(format!("Ветка сессии: {id}"));
+                }
+            }
+            Err(err) => app.note = Some(format!("Fork: {err}")),
+        }
+        return Action::None;
     }
     if command == "resume" || command.starts_with("resume ") {
         let id = command.strip_prefix("resume").unwrap_or("").trim();
