@@ -379,3 +379,16 @@ fn history_search() {
         &render_text(&mut app, 120, 12, Theme::default()),
     );
 }
+
+#[test]
+fn find_overlay() {
+    let mut app = sample(Lang::Ru);
+    let _ = render_text(&mut app, 120, 24, Theme::default());
+    app.find_open();
+    app.find_push('s');
+    app.find_push('h');
+    check(
+        "find_overlay",
+        &render_text(&mut app, 120, 24, Theme::default()),
+    );
+}

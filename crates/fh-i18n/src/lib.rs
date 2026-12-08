@@ -394,6 +394,21 @@ pub const CATALOG: &[Entry] = &[
         en: "no matches",
     },
     Entry {
+        key: "tui.find",
+        ru: "Поиск по ленте",
+        en: "Find in feed",
+    },
+    Entry {
+        key: "tui.find.prompt",
+        ru: "введите запрос",
+        en: "type a query",
+    },
+    Entry {
+        key: "tui.find.none",
+        ru: "нет совпадений",
+        en: "no matches",
+    },
+    Entry {
         key: "error.unknown_key",
         ru: "неизвестный ключ строки",
         en: "unknown string key",

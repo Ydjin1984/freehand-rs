@@ -265,6 +265,17 @@ pub struct Search {
     pub previous: String,
 }
 
+/// Поиск по ленте (Ctrl-F).
+#[derive(Debug, Default)]
+pub struct Find {
+    /// Запрос.
+    pub query: String,
+    /// Абсолютные номера строк, новые первыми.
+    pub matches: Vec<usize>,
+    /// Текущее совпадение.
+    pub index: usize,
+}
+
 /// Состояние интерфейса.
 #[derive(Debug)]
 pub struct App {
@@ -308,6 +319,8 @@ pub struct App {
     pub show_help: bool,
     /// Поиск по истории.
     pub search: Option<Search>,
+    /// Поиск по ленте.
+    pub find: Option<Find>,
     /// Начала веток в строках ленты (обновляет рендер).
     pub branch_offsets: Vec<usize>,
     /// Кэш строк завершённых веток.
@@ -339,6 +352,7 @@ impl App {
             queued: VecDeque::new(),
             show_help: false,
             search: None,
+            find: None,
             branch_offsets: Vec::new(),
             feed_cache: Vec::new(),
             cache_width: 0,
@@ -732,6 +746,99 @@ impl App {
         }
     }
 
+    /// Открыть поиск по ленте.
+    pub fn find_open(&mut self) {
+        self.find = Some(Find::default());
+    }
+
+    /// Закрыть поиск.
+    pub fn find_close(&mut self) {
+        self.find = None;
+    }
+
+    /// Добавить символ в запрос поиска по ленте.
+    pub fn find_push(&mut self, ch: char) {
+        if let Some(find) = &mut self.find {
+            find.query.push(ch);
+        }
+        self.find_refresh();
+    }
+
+    /// Удалить символ из запроса.
+    pub fn find_backspace(&mut self) {
+        if let Some(find) = &mut self.find {
+            find.query.pop();
+        }
+        self.find_refresh();
+    }
+
+    /// Следующее (1) или предыдущее (-1) совпадение.
+    pub fn find_next(&mut self, direction: i32) {
+        if let Some(find) = &mut self.find {
+            if !find.matches.is_empty() {
+                let len = find.matches.len();
+                if direction > 0 {
+                    find.index = (find.index + 1) % len;
+                } else {
+                    find.index = (find.index + len - 1) % len;
+                }
+            }
+        }
+        self.find_jump();
+    }
+
+    /// Текст текущего совпадения.
+    pub fn find_match_text(&self) -> Option<String> {
+        let find = self.find.as_ref()?;
+        let index = *find.matches.get(find.index)?;
+        self.feed_plain_lines().get(index).cloned()
+    }
+
+    fn find_refresh(&mut self) {
+        let Some(query) = self.find.as_ref().map(|find| find.query.to_lowercase()) else {
+            return;
+        };
+        let lines = self.feed_plain_lines();
+        let matches: Vec<usize> = if query.is_empty() {
+            Vec::new()
+        } else {
+            (0..lines.len())
+                .rev()
+                .filter(|index| lines[*index].to_lowercase().contains(&query))
+                .collect()
+        };
+        if let Some(find) = &mut self.find {
+            find.matches = matches;
+            find.index = 0;
+        }
+        self.find_jump();
+    }
+
+    fn find_jump(&mut self) {
+        let Some(index) = self
+            .find
+            .as_ref()
+            .and_then(|find| find.matches.get(find.index).copied())
+        else {
+            return;
+        };
+        self.follow = false;
+        self.scroll = index;
+    }
+
+    fn feed_plain_lines(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for (index, cached) in self.feed_cache.iter().enumerate() {
+            if index > 0 {
+                out.push(String::new());
+            }
+            for line in &cached.lines {
+                out.push(line_text(line));
+            }
+        }
+        out
+    }
+
     /// Перейти к предыдущей или следующей ветке.
     pub fn jump_branch(&mut self, direction: i32) {
         if self.branch_offsets.is_empty() {
@@ -762,6 +869,13 @@ impl App {
         self.follow = false;
         self.scroll = self.branch_offsets[index];
     }
+}
+
+fn line_text(line: &Line<'_>) -> String {
+    line.spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect::<String>()
 }
 
 fn mark_assistant_done(branch: &mut Branch) {
@@ -1001,5 +1115,29 @@ mod tests {
         app.jump_branch(1);
         assert!(app.follow);
         assert_eq!(app.scroll, 20);
+    }
+
+    #[test]
+    fn find_matches_cached_lines_and_jumps() {
+        let mut app = App::new(Lang::Ru, "m", "c");
+        app.feed_cache.push(CachedBranch {
+            revision: 0,
+            lines: vec![Line::from("первый shell"), Line::from("второй")],
+        });
+        app.feed_cache.push(CachedBranch {
+            revision: 1,
+            lines: vec![Line::from("третий shell")],
+        });
+        app.find_open();
+        app.find_push('s');
+        app.find_push('h');
+        let matches = app.find.as_ref().expect("поиск").matches.clone();
+        assert_eq!(matches, vec![3, 0]);
+        assert_eq!(app.scroll, 3);
+        app.find_next(1);
+        assert_eq!(app.scroll, 0);
+        assert!(app.find_match_text().expect("совпадение").contains("shell"));
+        app.find_close();
+        assert!(app.find.is_none());
     }
 }

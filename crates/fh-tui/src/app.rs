@@ -233,6 +233,39 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
             _ => return Action::None,
         }
     }
+    if app.find.is_some() {
+        match key.code {
+            KeyCode::Enter | KeyCode::Up => {
+                app.find_next(1);
+                return Action::None;
+            }
+            KeyCode::Down => {
+                app.find_next(-1);
+                return Action::None;
+            }
+            KeyCode::Esc => {
+                app.find_close();
+                return Action::None;
+            }
+            KeyCode::Backspace => {
+                app.find_backspace();
+                return Action::None;
+            }
+            KeyCode::Char('f') if ctrl => {
+                app.find_next(1);
+                return Action::None;
+            }
+            KeyCode::Char('\u{6}') => {
+                app.find_next(1);
+                return Action::None;
+            }
+            KeyCode::Char(ch) if !ctrl && !alt => {
+                app.find_push(ch);
+                return Action::None;
+            }
+            _ => return Action::None,
+        }
+    }
     match key.code {
         // Некоторые терминалы (и ConPTY) отдают управляющие байты как символы.
         KeyCode::Char('\u{3}') => {
@@ -366,6 +399,14 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
             }
             Action::None
         }
+        KeyCode::Char('f') if ctrl => {
+            app.find_open();
+            Action::None
+        }
+        KeyCode::Char('\u{6}') => {
+            app.find_open();
+            Action::None
+        }
         KeyCode::Char('?') if !ctrl && !alt && app.input.is_empty() && !app.running => {
             app.show_help = true;
             Action::None
@@ -451,6 +492,8 @@ fn start_turn(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::CachedBranch;
+    use ratatui::text::Line;
 
     fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
         KeyEvent::new(code, modifiers)
@@ -580,5 +623,24 @@ mod tests {
         assert_eq!(app.scroll, 5);
         handle_key(&mut app, key(KeyCode::Down, KeyModifiers::ALT));
         assert_eq!(app.scroll, 10);
+    }
+
+    #[test]
+    fn ctrl_f_opens_feed_search() {
+        let mut app = App::new(Lang::Ru, "m", "c");
+        app.feed_cache.push(CachedBranch {
+            revision: 0,
+            lines: vec![Line::from("строка про shell")],
+        });
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Char('f'), KeyModifiers::CONTROL)),
+            Action::None
+        );
+        assert!(app.find.is_some());
+        handle_key(&mut app, key(KeyCode::Char('s'), KeyModifiers::NONE));
+        handle_key(&mut app, key(KeyCode::Char('h'), KeyModifiers::NONE));
+        assert_eq!(app.find.as_ref().expect("поиск").matches, vec![0]);
+        handle_key(&mut app, key(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.find.is_none());
     }
 }

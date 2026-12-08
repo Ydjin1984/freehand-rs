@@ -25,7 +25,7 @@ pub fn render(frame: &mut Frame, app: &mut App, theme: Theme) {
 pub fn render_at(frame: &mut Frame, app: &mut App, theme: Theme, now: Instant) {
     let area = frame.area();
     let width = area.width as usize;
-    let input_height = if app.search.is_some() {
+    let input_height = if app.search.is_some() || app.find.is_some() {
         2
     } else {
         (app.input.line_count() as u16).clamp(1, 5)
@@ -54,7 +54,7 @@ pub fn render_at(frame: &mut Frame, app: &mut App, theme: Theme, now: Instant) {
     frame.render_widget(Paragraph::new(rule(theme, width)), layout[4]);
     frame.render_widget(Paragraph::new(status_line(app, theme, width)), layout[5]);
 
-    if !app.show_help && app.search.is_none() {
+    if !app.show_help && app.search.is_none() && app.find.is_none() {
         let (line_index, column) = input_cursor(app, width);
         let x = layout[3].x + column as u16;
         let y = layout[3].y + line_index as u16;
@@ -593,6 +593,26 @@ fn tail(text: &str, max: usize) -> String {
 }
 
 fn input_lines(app: &App, theme: Theme, width: usize, height: usize) -> Vec<Line<'static>> {
+    if let Some(find) = &app.find {
+        let available = width.saturating_sub(2);
+        let label = tr(app.lang, "tui.find");
+        let first = format!("{label}: {}", find.query);
+        let second = match app.find_match_text() {
+            Some(text) => text,
+            None if find.query.is_empty() => tr(app.lang, "tui.find.prompt").to_string(),
+            None => tr(app.lang, "tui.find.none").to_string(),
+        };
+        return vec![
+            Line::from(vec![
+                Span::styled("> ".to_string(), dim(theme)),
+                Span::styled(truncate(&first, available, theme), Style::new()),
+            ]),
+            Line::from(vec![
+                Span::styled("  ".to_string(), dim(theme)),
+                Span::styled(truncate(&second, available, theme), dim(theme)),
+            ]),
+        ];
+    }
     if let Some(search) = &app.search {
         let available = width.saturating_sub(2);
         let label = tr(app.lang, "tui.search");
