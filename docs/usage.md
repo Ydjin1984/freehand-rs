@@ -73,7 +73,7 @@ flowchart TB
 | `?` | справка по клавишам (при пустом вводе) |
 | вставка | bracketed paste терминала вставляется в поле ввода |
 
-Пока не реализованы (остаток W3/W4): остальные слэш-команды и `!`-команды, vim-режим, Responses/Copilot. Anthropic Messages уже работает. Полная таблица эталона — `docs/usage.md` upstream.
+Пока не реализованы (остаток W3/W4): остальные слэш-команды и `!`-команды, vim-режим, Responses WebSocket, Copilot. Responses HTTP и Anthropic Messages работают.
 
 Во время хода `Enter` ставит сообщение в очередь: оно отправится автоматически, когда текущий ход завершится. `?` при пустом вводе открывает справку.
 
@@ -134,7 +134,7 @@ Windows не позволяет тихо повысить права: любой
 
 ### Изображения
 
-`Ctrl-V` берёт PNG из буфера обмена (до 4 МБ) и прикрепляет к следующей задаче; в запрос уходит `image_url` с data-URL. В headless: `fh -p "..." --image shot.png` (png/jpg/webp/gif, можно несколько). Изображения понимает только `openai-completions`; Anthropic/Responses — позже.
+`Ctrl-V` берёт PNG из буфера обмена (до 4 МБ) и прикрепляет к следующей задаче; в запрос уходит `image_url` с data-URL. В headless: `fh -p "..." --image shot.png` (png/jpg/webp/gif, можно несколько). Изображения понимают `openai-completions`, `anthropic-messages` и `openai-responses`.
 
 ### Ветки и строки
 

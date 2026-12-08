@@ -6,13 +6,13 @@
 ## Короткий ответ
 
 Полного паритета нет. Из 13 крупных групп ни одна не закрыта полностью: 10 частично, 3 не начаты.
-По объёму: оригинал — ~19,4 тыс. строк Python + ~12,6 тыс. JavaScript, 147 тестовых файлов и 1315 тестовых функций; порт — ~8,3 тыс. строк Rust и 102 теста. Это примерно четверть поверхности оригинала.
+По объёму: оригинал — ~19,4 тыс. строк Python + ~12,6 тыс. JavaScript, 147 тестовых файлов и 1315 тестовых функций; порт — ~8,3 тыс. строк Rust и 103 теста. Это примерно четверть поверхности оригинала.
 
 Главное, чего не хватает для поведения «как оригинал»:
 
 1. Контекст первого сообщения: environment, `AGENTS.md`/`CLAUDE.md`, skills — уже есть; MCP-нота ещё нет, статусной строки нет.
 2. Статусная строка после хода (turn, context, tokens, cached, cost, elapsed) — уже есть (cost при наличии `pricing` в models.json).
-3. Провайдеры: Responses, Copilot, Bedrock/Azure/Vertex; Anthropic Messages и OpenAI Chat уже есть.
+3. Провайдеры: Responses WebSocket, Copilot, Bedrock/Azure/Vertex; Responses HTTP, Anthropic Messages и OpenAI Chat уже есть.
 4. MCP HTTP и stdio уже есть (list/tools/call); ACP, hooks и пользовательские команды — нет.
 5. Веб-интерфейс, desktop, workbench (файлы, git, терминалы) — нет.
 6. TUI-команды и клавиши: 21 команда и часть клавиш, включая `Ctrl-Z`, `Esc Esc`, `!`-команды.
@@ -32,7 +32,7 @@
 | Сессии | create/resume/fork/rename/export/rm/stats/gc | create/resume/import/undo | частично |
 | TUI | 20 клавиш, 25 слэш-команд, `!`/`@` | основные клавиши, 4 команды | частично |
 | CLI | 15 подкоманд, `-c`/`--resume`/`--fork`/`--effort` | 6 подкоманд (doctor, models, mcp, sessions, plan, undo) | частично |
-| Провайдеры и вход | Responses, Chat, Anthropic, Copilot + Bedrock/Azure/Vertex; OAuth/ключи | Chat + Anthropic Messages, ключ из env | частично |
+| Провайдеры и вход | Responses, Chat, Anthropic, Copilot + Bedrock/Azure/Vertex; OAuth/ключи | Chat + Anthropic + Responses HTTP, ключ из env | частично |
 | MCP | `freehand mcp`, серверы из конфига, tools/call | HTTP + stdio list/tools/call, `<mcp>`-нота | частично |
 | ACP | ACP v1 over stdio | нет | нет |
 | Skills, команды, hooks, trust | SKILL.md, `/NAME`, `~/.freehand/commands`, pre/post hooks, trust | skills в контексте, `/trust`; команд и hooks нет | частично |
@@ -90,7 +90,7 @@
 | Сессии, атомарная запись, resume, undo, импорт Python-сессии | W2, §13, 8 тестов store |
 | TUI: лента веток, две линии, шкала, снимки 80/120/160, ru/en, ASCII | W3, 48 тестов TUI |
 | Поиск `Ctrl-R`/`Ctrl-F`, переходы, редактор, очередь, кэш | W3, живые прогоны |
-| `usage`, шкала, `--context-window`, `/model`, запись токенов | W4-срез, 102 теста |
+| `usage`, шкала, `--context-window`, `/model`, запись токенов | W4-срез, 103 теста |
 | Anthropic Messages: текст, инструменты, изображения | живой `deepseek-flash`: `Say OK` → `OK`, shell tool → `Get-Location` |
 | `<context>`: environment, AGENTS/CLAUDE, skills, `/trust` | живой прогон с mock: `has_context=True`, `has_project=True` |
 | `[harness]` статусная строка после хода | тест parity: `[harness] turn 1`, `turn 2` |
@@ -104,7 +104,7 @@
 
 | Приоритет | Работа | Оценка |
 |---|---|---|
-| P0 | Responses; Anthropic, cached, cost, MCP-нота, изображения, retry/backoff, environment/AGENTS/skills и статусная строка уже есть | 1–3 дня |
+| P0 | Responses WebSocket; Responses HTTP, Anthropic, cached, cost, MCP-нота, изображения, retry/backoff, environment/AGENTS/skills и статусная строка уже есть | 1–3 дня |
 | P1 | Остальные клавиши и 21 слэш-команда, `!`, `@`, fork/export/stats, `-c` | 5–7 дней |
 | P2 | MCP, ACP, skills, пользовательские команды, hooks, trust | 8–12 дней |
 | P3 | Web (HTTP+SSE), workbench (файлы/git/PTY), desktop | 30–45 дней |

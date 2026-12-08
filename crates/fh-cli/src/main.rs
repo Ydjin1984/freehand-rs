@@ -906,10 +906,14 @@ fn run_tui(cli: &Cli, lang: Lang) -> i32 {
     };
     if !matches!(
         resolved.api.as_str(),
-        "openai-completions" | "openai-chat" | "anthropic-messages"
+        "openai-completions"
+            | "openai-chat"
+            | "anthropic-messages"
+            | "openai-responses"
+            | "responses"
     ) {
         eprintln!(
-            "Провайдер {} ({}) пока не поддержан: нужны openai-completions или anthropic-messages.",
+            "Провайдер {} ({}) пока не поддержан: нужны openai-completions, anthropic-messages или openai-responses.",
             resolved.provider, resolved.api
         );
         return 2;
@@ -996,10 +1000,14 @@ async fn run_task_async(cli: &Cli, lang: Lang, task: &str) -> i32 {
     };
     if !matches!(
         resolved.api.as_str(),
-        "openai-completions" | "openai-chat" | "anthropic-messages"
+        "openai-completions"
+            | "openai-chat"
+            | "anthropic-messages"
+            | "openai-responses"
+            | "responses"
     ) {
         eprintln!(
-            "Провайдер {} ({}) пока не поддержан: нужны openai-completions или anthropic-messages.",
+            "Провайдер {} ({}) пока не поддержан: нужны openai-completions, anthropic-messages или openai-responses.",
             resolved.provider, resolved.api
         );
         return 2;

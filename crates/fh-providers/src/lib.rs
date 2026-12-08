@@ -59,6 +59,8 @@ pub enum Delta {
 enum Api {
     /// OpenAI Chat Completions.
     OpenAi,
+    /// OpenAI Responses.
+    Responses,
     /// Anthropic Messages.
     Anthropic,
 }
@@ -92,6 +94,8 @@ impl ChatClient {
             .unwrap_or_default();
         let api = if api.as_ref().contains("anthropic") {
             Api::Anthropic
+        } else if api.as_ref().contains("responses") {
+            Api::Responses
         } else {
             Api::OpenAi
         };
@@ -117,6 +121,9 @@ impl ChatClient {
     ) -> Result<tokio::sync::mpsc::Receiver<Result<Delta, ProviderError>>, ProviderError> {
         if self.api == Api::Anthropic {
             return self.anthropic_stream(messages, tools).await;
+        }
+        if self.api == Api::Responses {
+            return self.responses_stream(messages, tools).await;
         }
         let url = format!("{}/chat/completions", self.base);
         let mut body = json!({
@@ -200,6 +207,127 @@ impl ChatClient {
 
         Ok(rx)
     }
+    async fn responses_stream(
+        &self,
+        messages: &[Value],
+        tools: &[Value],
+    ) -> Result<tokio::sync::mpsc::Receiver<Result<Delta, ProviderError>>, ProviderError> {
+        let body = responses_request(messages, tools, &self.model);
+        let url = responses_url(&self.base);
+        let mut attempt = 0u32;
+        let resp = loop {
+            let mut req = self.http.post(&url).json(&body);
+            if let Some(key) = &self.api_key {
+                req = req.bearer_auth(key);
+            }
+            match req.send().await {
+                Ok(response) if response.status().is_success() => break response,
+                Ok(response) => {
+                    let status = response.status();
+                    if attempt < MAX_RETRIES && is_retryable(status.as_u16()) {
+                        let delay = retry_delay(attempt, response.headers().get("retry-after"));
+                        attempt += 1;
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    let body = response.text().await.unwrap_or_default();
+                    let body = body.chars().take(500).collect::<String>();
+                    return Err(ProviderError::Http {
+                        status: status.as_u16(),
+                        body,
+                    });
+                }
+                Err(err) if attempt < MAX_RETRIES => {
+                    let delay = retry_delay(attempt, None);
+                    attempt += 1;
+                    tokio::time::sleep(delay).await;
+                    if attempt > MAX_RETRIES {
+                        return Err(ProviderError::Network(err.to_string()));
+                    }
+                }
+                Err(err) => return Err(ProviderError::Network(err.to_string())),
+            }
+        };
+        let value: Value = resp
+            .json()
+            .await
+            .map_err(|err| ProviderError::Protocol(format!("не JSON: {err}")))?;
+        if let Some(error) = value.get("error") {
+            return Err(ProviderError::Protocol(format!("responses: {error}")));
+        }
+        let (tx, rx) = tokio::sync::mpsc::channel(64);
+        tokio::spawn(async move {
+            if let Some(usage) = value.get("usage") {
+                let input = usage
+                    .get("input_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let output = usage
+                    .get("output_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let cached = usage
+                    .get("input_tokens_details")
+                    .and_then(|details| details.get("cached_tokens"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let _ = tx
+                    .send(Ok(Delta::Usage {
+                        input_tokens: input,
+                        output_tokens: output,
+                        cached_tokens: cached,
+                    }))
+                    .await;
+            }
+            if let Some(output) = value.get("output").and_then(Value::as_array) {
+                for (index, item) in output.iter().enumerate() {
+                    match item.get("type").and_then(Value::as_str) {
+                        Some("message") => {
+                            if let Some(content) = item.get("content").and_then(Value::as_array) {
+                                for part in content {
+                                    if let Some(text) = part.get("text").and_then(Value::as_str) {
+                                        if !text.is_empty() {
+                                            let _ =
+                                                tx.send(Ok(Delta::Text(text.to_string()))).await;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Some("function_call") => {
+                            let id = item
+                                .get("call_id")
+                                .or_else(|| item.get("id"))
+                                .and_then(Value::as_str)
+                                .map(str::to_string);
+                            let name = item.get("name").and_then(Value::as_str).map(str::to_string);
+                            let args = item
+                                .get("arguments")
+                                .and_then(Value::as_str)
+                                .map(str::to_string);
+                            let _ = tx
+                                .send(Ok(Delta::ToolCall {
+                                    index,
+                                    id,
+                                    name,
+                                    args,
+                                }))
+                                .await;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let status = value
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("completed")
+                .to_string();
+            let _ = tx.send(Ok(Delta::Finish(status))).await;
+        });
+        Ok(rx)
+    }
+
     async fn anthropic_stream(
         &self,
         messages: &[Value],
@@ -314,6 +442,118 @@ impl ChatClient {
             let _ = tx.send(Ok(Delta::Finish(reason))).await;
         });
         Ok(rx)
+    }
+}
+
+fn responses_url(base: &str) -> String {
+    if base.ends_with("/responses") {
+        base.to_string()
+    } else if base.ends_with("/v1") {
+        format!("{base}/responses")
+    } else {
+        format!("{base}/v1/responses")
+    }
+}
+
+fn responses_request(messages: &[Value], tools: &[Value], model: &str) -> Value {
+    let mut system = Vec::new();
+    let mut input: Vec<Value> = Vec::new();
+    for message in messages {
+        let role = message
+            .get("role")
+            .and_then(Value::as_str)
+            .unwrap_or("user");
+        let content = message.get("content");
+        match role {
+            "system" => {
+                if let Some(text) = content.and_then(Value::as_str) {
+                    system.push(text.to_string());
+                }
+            }
+            "assistant" => {
+                if let Some(text) = content.and_then(Value::as_str) {
+                    if !text.is_empty() {
+                        input.push(json!({ "role": "assistant", "content": text }));
+                    }
+                }
+                if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
+                    for call in calls {
+                        let function = call.get("function").unwrap_or(&Value::Null);
+                        input.push(json!({
+                            "type": "function_call",
+                            "call_id": call.get("id").and_then(Value::as_str).unwrap_or(""),
+                            "name": function.get("name").and_then(Value::as_str).unwrap_or("tool"),
+                            "arguments": function.get("arguments").and_then(Value::as_str).unwrap_or("{}"),
+                        }));
+                    }
+                }
+            }
+            "tool" => {
+                input.push(json!({
+                    "type": "function_call_output",
+                    "call_id": message.get("tool_call_id").and_then(Value::as_str).unwrap_or(""),
+                    "output": content.and_then(Value::as_str).unwrap_or(""),
+                }));
+            }
+            _ => {
+                let parts = responses_parts(content);
+                if !parts.is_empty() {
+                    input.push(json!({ "role": "user", "content": parts }));
+                }
+            }
+        }
+    }
+    let mut body = json!({
+        "model": model,
+        "input": input,
+        "max_output_tokens": 8192,
+    });
+    if !system.is_empty() {
+        body["instructions"] = json!(system.join("\n\n"));
+    }
+    let tools: Vec<Value> = tools
+        .iter()
+        .filter_map(|tool| tool.get("function"))
+        .map(|function| {
+            json!({
+                "type": "function",
+                "name": function.get("name").cloned().unwrap_or(Value::Null),
+                "description": function.get("description").cloned().unwrap_or(Value::Null),
+                "parameters": function.get("parameters").cloned().unwrap_or_else(|| json!({"type": "object"})),
+            })
+        })
+        .collect();
+    if !tools.is_empty() {
+        body["tools"] = Value::Array(tools);
+    }
+    body
+}
+
+fn responses_parts(content: Option<&Value>) -> Vec<Value> {
+    match content {
+        Some(Value::String(text)) => {
+            if text.is_empty() {
+                Vec::new()
+            } else {
+                vec![json!({ "type": "input_text", "text": text })]
+            }
+        }
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .filter_map(|part| match part.get("type").and_then(Value::as_str) {
+                Some("text") | Some("input_text") => part
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .map(|text| json!({ "type": "input_text", "text": text })),
+                Some("image_url") => part
+                    .get("image_url")
+                    .and_then(|image| image.get("url"))
+                    .and_then(Value::as_str)
+                    .map(|url| json!({ "type": "input_image", "image_url": url })),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -752,5 +992,30 @@ mod tests {
             "https://x/anthropic/v1/messages"
         );
         assert_eq!(anthropic_url("https://x/v1"), "https://x/v1/messages");
+    }
+
+    #[test]
+    fn responses_request_converts_messages_and_tools() {
+        let messages = vec![
+            json!({"role": "system", "content": "rules"}),
+            json!({"role": "user", "content": "hi"}),
+            json!({
+                "role": "assistant",
+                "content": "calling",
+                "tool_calls": [{"id": "c1", "function": {"name": "shell", "arguments": "{\"command\":\"dir\"}"}}]
+            }),
+            json!({"role": "tool", "tool_call_id": "c1", "content": "ok"}),
+        ];
+        let tools = vec![json!({
+            "type": "function",
+            "function": {"name": "shell", "description": "run", "parameters": {"type": "object"}}
+        })];
+        let body = responses_request(&messages, &tools, "m");
+        assert_eq!(body["instructions"], "rules");
+        assert_eq!(body["input"][2]["type"], "function_call");
+        assert_eq!(body["input"][3]["type"], "function_call_output");
+        assert_eq!(body["tools"][0]["name"], "shell");
+        assert_eq!(responses_url("https://x/v1"), "https://x/v1/responses");
+        assert_eq!(responses_url("https://x"), "https://x/v1/responses");
     }
 }
