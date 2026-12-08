@@ -99,6 +99,8 @@ flowchart TB
 | `/context` | открыть `AGENTS.md` в редакторе |
 | `/theme` | переключить цветную/бесцветную тему |
 | `/mouse` | включить/выключить захват мыши |
+| `/export` | экспорт сессии в `fh-export-*.md` |
+| `/rename <имя>` | переименовать сессию |
 | `/copy` | скопировать последний ответ |
 | `/diff` | git diff --stat |
 
@@ -108,7 +110,7 @@ flowchart TB
 
 ### MCP
 
-HTTP-серверы из `mcp.json`:
+HTTP- и stdio-серверы из `mcp.json`:
 
 ```powershell
 fh mcp list
@@ -117,7 +119,7 @@ fh mcp tools context7 resolve-library-id
 fh mcp call context7 resolve-library-id '{"libraryName":"tokio","query":"spawn"}'
 ```
 
-Модель получает `<mcp>` с именами серверов и командами; вызывает их через `shell`. Stdio-серверы пока не поддержаны.
+Модель получает `<mcp>` с именами серверов и командами; вызывает их через `shell`. Для stdio используй `command`, `args` и `env` в `mcp.json`.
 ### Доверие
 
 По умолчанию `trust: always`: при запуске в любой папке порт читает `AGENTS.md`/`CLAUDE.md` от корня git до текущего каталога и skills из `~/.freehand-rs/skills`, `.agents/skills`, `.freehand/skills`. Это осознанное решение порта: ограничения по папкам сняты, поэтому инструкции из чужого репозитория могут влиять на модель. Переключить: `/trust ask` (только пользовательский `AGENTS.md`) или `/trust always`. Настройка хранится в `%USERPROFILE%\.freehand-rs\config.json`.

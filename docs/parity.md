@@ -33,7 +33,7 @@
 | TUI | 20 клавиш, 25 слэш-команд, `!`/`@` | основные клавиши, 4 команды | частично |
 | CLI | 15 подкоманд, `-c`/`--resume`/`--fork`/`--effort` | 6 подкоманд (doctor, models, mcp, sessions, plan, undo) | частично |
 | Провайдеры и вход | Responses, Chat, Anthropic, Copilot + Bedrock/Azure/Vertex; OAuth/ключи | Chat + Anthropic Messages, ключ из env | частично |
-| MCP | `freehand mcp`, серверы из конфига, tools/call | HTTP list/tools/call, `<mcp>`-нота; stdio нет | частично |
+| MCP | `freehand mcp`, серверы из конфига, tools/call | HTTP + stdio list/tools/call, `<mcp>`-нота | частично |
 | ACP | ACP v1 over stdio | нет | нет |
 | Skills, команды, hooks, trust | SKILL.md, `/NAME`, `~/.freehand/commands`, pre/post hooks, trust | skills в контексте, `/trust`; команд и hooks нет | частично |
 | Web, desktop, workbench | HTTP+SSE UI, Electron, файлы/git/PTY | нет | нет |
@@ -68,7 +68,7 @@
 | `Alt-P` как picker | у нас только подстановка `/model ` |
 
 Команды: у оригинала 25 (`/model`, `/effort`, `/thinking`, `/theme`, `/resume`, `/init`, `/review`, `/context`, `/skills`, `/diff`, `/undo`, `/copy`, `/fork`, `/vim`, `/mouse`, `/export`, `/status`, `/usage`, `/new`, `/rename`, `/mcp`, `/login`, `/logout`, `/help`, `/quit`).
-У нас 17: `/quit`, `/exit`, `/help`, `/model`, `/trust`, `/elevate`, `/status`, `/usage`, `/mcp`, `/skills`, `/copy`, `/diff`, `/init`, `/review`, `/context`, `/theme`, `/mouse`. Также нет `!`/`!!`, `@`-файлов, автодополнения и пользовательских команд.
+У нас 19: `/quit`, `/exit`, `/help`, `/model`, `/trust`, `/elevate`, `/status`, `/usage`, `/mcp`, `/skills`, `/copy`, `/diff`, `/init`, `/review`, `/context`, `/theme`, `/mouse`, `/export`, `/rename`. Также нет `!`/`!!`, `@`-файлов, автодополнения и пользовательских команд.
 
 ## Модельный контекст: самый важный разрыв
 

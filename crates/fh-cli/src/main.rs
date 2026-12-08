@@ -526,6 +526,81 @@ fn mcp_request(server: &McpServer, method: &str, params: Value) -> Result<Value,
     Ok(value)
 }
 
+fn mcp_stdio_request(server: &McpServer, method: &str, params: Value) -> Result<Value, String> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+    let command = server
+        .command
+        .as_deref()
+        .ok_or_else(|| "MCP: нет command".to_string())?;
+    let mut child = Command::new(command)
+        .args(&server.args)
+        .envs(&server.env)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|err| format!("MCP stdio spawn {command}: {err}"))?;
+    let mut stdin = child.stdin.take().ok_or_else(|| "MCP: stdin".to_string())?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "MCP: stdout".to_string())?;
+    let mut reader = BufReader::new(stdout).lines();
+
+    let send = |stdin: &mut std::process::ChildStdin, value: &Value| -> Result<(), String> {
+        let text = serde_json::to_string(value).map_err(|err| err.to_string())?;
+        writeln!(stdin, "{text}").map_err(|err| err.to_string())?;
+        stdin.flush().map_err(|err| err.to_string())
+    };
+    let read_id = |reader: &mut std::io::Lines<BufReader<std::process::ChildStdout>>,
+                   id: u64|
+     -> Result<Value, String> {
+        loop {
+            let Some(line) = reader.next() else {
+                return Err("MCP stdio: поток закрыт".to_string());
+            };
+            let line = line.map_err(|err| err.to_string())?;
+            let Ok(value) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if value.get("id").and_then(Value::as_u64) == Some(id) {
+                if let Some(error) = value.get("error") {
+                    return Err(format!("MCP {method}: {error}"));
+                }
+                return Ok(value);
+            }
+        }
+    };
+
+    send(
+        &mut stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": { "name": "fh", "version": fh_core::VERSION }
+            }
+        }),
+    )?;
+    read_id(&mut reader, 1)?;
+    send(
+        &mut stdin,
+        &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+    )?;
+    send(
+        &mut stdin,
+        &json!({ "jsonrpc": "2.0", "id": 2, "method": method, "params": params }),
+    )?;
+    let value = read_id(&mut reader, 2);
+    let _ = child.kill();
+    let _ = child.wait();
+    value
+}
+
 fn mcp_initialize(server: &McpServer) -> Result<(), String> {
     mcp_request(
         server,
@@ -547,11 +622,17 @@ fn mcp_tools(name: &str, tool: Option<&str>) -> i32 {
             return 1;
         }
     };
-    if let Err(err) = mcp_initialize(&server) {
-        eprintln!("{err}");
-        return 1;
+    if server.command.is_none() {
+        if let Err(err) = mcp_initialize(&server) {
+            eprintln!("{err}");
+            return 1;
+        }
     }
-    let value = match mcp_request(&server, "tools/list", json!({})) {
+    let value = match if server.command.is_some() {
+        mcp_stdio_request(&server, "tools/list", json!({}))
+    } else {
+        mcp_request(&server, "tools/list", json!({}))
+    } {
         Ok(value) => value,
         Err(err) => {
             eprintln!("{err}");
@@ -598,15 +679,25 @@ fn mcp_call(name: &str, tool: &str, arguments: Option<&str>) -> i32 {
         },
         None => json!({}),
     };
-    if let Err(err) = mcp_initialize(&server) {
-        eprintln!("{err}");
-        return 1;
+    if server.command.is_none() {
+        if let Err(err) = mcp_initialize(&server) {
+            eprintln!("{err}");
+            return 1;
+        }
     }
-    let value = match mcp_request(
-        &server,
-        "tools/call",
-        json!({ "name": tool, "arguments": arguments }),
-    ) {
+    let value = match if server.command.is_some() {
+        mcp_stdio_request(
+            &server,
+            "tools/call",
+            json!({ "name": tool, "arguments": arguments }),
+        )
+    } else {
+        mcp_request(
+            &server,
+            "tools/call",
+            json!({ "name": tool, "arguments": arguments }),
+        )
+    } {
         Ok(value) => value,
         Err(err) => {
             eprintln!("{err}");

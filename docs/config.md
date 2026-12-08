@@ -78,6 +78,6 @@ fh mcp list      # список MCP-серверов из mcp.json
 
 ## MCP
 
-Поддерживаются HTTP MCP-серверы (как `context7`): `fh mcp list`, `fh mcp tools <сервер> [инструмент]`, `fh mcp call <сервер> <инструмент> '<json>'`. Заголовки из `headers` подставляют `${ENV}` из окружения. Stdio-серверы (`command`) пока не поддержаны.
+Поддерживаются HTTP- и stdio-серверы (как `context7` или `command`+`args`): `fh mcp list`, `fh mcp tools <сервер> [инструмент]`, `fh mcp call <сервер> <инструмент> '<json>'`. Заголовки из `headers` подставляют `${ENV}` из окружения. Для stdio задаются `command`, `args` и `env`.
 
 Если `mcp.json` не пуст, в `<context>` попадает `<mcp>`: имена серверов и команды `fh mcp tools`/`fh mcp call`. Модель вызывает их через `shell`, как обычные команды.

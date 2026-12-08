@@ -440,6 +440,7 @@ dependencies = [
  "fh-store",
  "futures-util",
  "ratatui",
+ "serde_json",
  "tokio",
  "tokio-util",
  "unicode-width 0.2.0",

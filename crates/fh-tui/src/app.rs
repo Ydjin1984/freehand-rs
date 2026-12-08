@@ -86,6 +86,7 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
         cwd.display().to_string(),
     );
     app.context_window = options.context_window.filter(|window| *window > 0);
+    app.session_dir = options.session.dir().to_path_buf();
     app.trust = config.trust;
     app.mcp = fh_store::Workspace::discover(&cwd)
         .mcp
@@ -406,7 +407,7 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
                 app.menu = None;
                 let no_args = [
                     "help", "quit", "exit", "status", "usage", "mcp", "skills", "copy", "diff",
-                    "init", "review", "context", "theme", "mouse",
+                    "init", "review", "context", "theme", "mouse", "export",
                 ];
                 if no_args.contains(&command.as_str()) {
                     app.input.set(&format!("/{command}"));
@@ -798,6 +799,25 @@ fn slash_command(app: &mut App) -> Action {
     if command == "elevate" {
         return Action::Elevate;
     }
+    if command == "export" {
+        app.note = Some(match export_session(app) {
+            Ok(path) => format!("Экспорт: {}", path.display()),
+            Err(err) => err,
+        });
+        return Action::None;
+    }
+    if command == "rename" || command.starts_with("rename ") {
+        let title = command.strip_prefix("rename").unwrap_or("").trim();
+        if title.is_empty() {
+            app.note = Some("Использование: /rename <название>".to_string());
+            return Action::None;
+        }
+        app.note = Some(match rename_session(app, title) {
+            Ok(()) => format!("Сессия переименована: {title}"),
+            Err(err) => err,
+        });
+        return Action::None;
+    }
     if command == "trust" || command.starts_with("trust ") {
         let value = command.strip_prefix("trust").unwrap_or("").trim();
         match value {
@@ -928,6 +948,50 @@ fn slash_command(app: &mut App) -> Action {
             Action::None
         }
     }
+}
+
+fn export_session(app: &App) -> Result<PathBuf, String> {
+    let mut text = String::from("# FreeHand session\n\n");
+    for branch in &app.branches {
+        text.push_str(&format!("## {}\n\n", branch.prompt));
+        for entry in &branch.entries {
+            match entry {
+                crate::model::Entry::Assistant { text: body, .. } => {
+                    text.push_str(body);
+                    text.push_str("\n\n");
+                }
+                crate::model::Entry::Tool(tool) => {
+                    text.push_str(&format!("### shell\n\n```\n{}\n```\n\n", tool.command));
+                    if !tool.stdout.is_empty() {
+                        text.push_str("```\n");
+                        text.push_str(&tool.stdout);
+                        text.push_str("\n```\n\n");
+                    }
+                }
+                crate::model::Entry::Error(message) => {
+                    text.push_str(&format!("**Ошибка:** {message}\n\n"));
+                }
+            }
+        }
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_secs())
+        .unwrap_or(0);
+    let path = PathBuf::from(&app.cwd).join(format!("fh-export-{stamp}.md"));
+    std::fs::write(&path, text).map_err(|err| format!("Экспорт: {err}"))?;
+    Ok(path)
+}
+
+fn rename_session(app: &App, title: &str) -> Result<(), String> {
+    let path = app.session_dir.join("session.json");
+    let text = std::fs::read_to_string(&path).map_err(|err| err.to_string())?;
+    let mut value: serde_json::Value =
+        serde_json::from_str(&text).map_err(|err| err.to_string())?;
+    value["title"] = serde_json::json!(title);
+    let text = serde_json::to_string_pretty(&value).map_err(|err| err.to_string())?;
+    std::fs::write(&path, text).map_err(|err| err.to_string())?;
+    Ok(())
 }
 
 fn paste_image(app: &mut App) {

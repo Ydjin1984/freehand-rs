@@ -1,5 +1,7 @@
 //! Состояние TUI и форматы строк: ветки, вызовы, шкала контекста.
 
+use std::path::PathBuf;
+
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -377,6 +379,8 @@ pub struct App {
     pub skills: Vec<String>,
     /// Захват мыши включён.
     pub mouse: bool,
+    /// Каталог текущей сессии.
+    pub session_dir: PathBuf,
     /// Последний ответ модели.
     pub last_answer: Option<String>,
     /// Начало сеанса (для анимации модели).
@@ -435,6 +439,7 @@ impl App {
             mcp: Vec::new(),
             skills: Vec::new(),
             mouse: true,
+            session_dir: PathBuf::new(),
             last_answer: None,
             started: Instant::now(),
             last_ctrl_c: None,
