@@ -153,6 +153,12 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Обновить исходники и собрать release
+    Update {
+        /// Только проверить, есть ли новые коммиты
+        #[arg(long)]
+        check: bool,
+    },
     /// Очистить старые временные файлы и корзину
     Gc {
         /// Только показать, ничего не удаляя
@@ -319,6 +325,7 @@ fn main() {
             std::process::exit(trace_command(lang, id.as_deref(), *json))
         }
         (Some(Cmd::Gc { dry_run }), _) => std::process::exit(gc_command(*dry_run)),
+        (Some(Cmd::Update { check }), _) => std::process::exit(update_command(*check)),
         (Some(Cmd::Mcp { action }), _) => {
             let code = match action {
                 McpCmd::List => mcp_list(lang),
@@ -385,6 +392,7 @@ fn print_help(lang: Lang) {
   check    Живая проверка провайдера
   trace [id] [--json]  Запросы и ответы сессии
   gc [--dry-run]  Очистить старые временные файлы
+  update [--check]  git pull --ff-only и release-сборка
   mcp list  MCP-серверы из mcp.json"
             );
             println!(
@@ -448,6 +456,7 @@ fn print_help(lang: Lang) {
   check    Live provider check
   trace [id] [--json]  Session requests and replies
   gc [--dry-run]  Clean old temporary files
+  update [--check]  git pull --ff-only and release build
   mcp list  MCP servers from mcp.json"
             );
             println!(
@@ -1964,6 +1973,71 @@ fn trace_command(lang: Lang, id: Option<&str>, json: bool) -> i32 {
         }
         Err(err) => {
             eprintln!("{err}");
+            2
+        }
+    }
+}
+
+fn update_command(check: bool) -> i32 {
+    let mut root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    loop {
+        if root.join(".git").exists() && root.join("Cargo.toml").exists() {
+            break;
+        }
+        if !root.pop() {
+            eprintln!("Не найден git-репозиторий проекта");
+            return 2;
+        }
+    }
+    if check {
+        let status = Command::new("git")
+            .args(["-C", &root.to_string_lossy(), "fetch", "--quiet"])
+            .status();
+        if !matches!(status, Ok(status) if status.success()) {
+            eprintln!("git fetch не удался");
+            return 2;
+        }
+        let output = Command::new("git")
+            .args([
+                "-C",
+                &root.to_string_lossy(),
+                "rev-list",
+                "--count",
+                "HEAD..@{u}",
+            ])
+            .output();
+        match output {
+            Ok(output) if output.status.success() => {
+                let behind = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                if behind == "0" {
+                    println!("Обновлений нет");
+                } else {
+                    println!("Доступно коммитов: {behind}");
+                }
+                0
+            }
+            _ => {
+                eprintln!("Не удалось сравнить с upstream");
+                2
+            }
+        }
+    } else {
+        let status = Command::new("git")
+            .args(["-C", &root.to_string_lossy(), "pull", "--ff-only"])
+            .status();
+        if !matches!(status, Ok(status) if status.success()) {
+            eprintln!("git pull --ff-only не удался");
+            return 2;
+        }
+        let status = Command::new("cargo")
+            .args(["build", "--workspace", "--release"])
+            .current_dir(&root)
+            .status();
+        if matches!(status, Ok(status) if status.success()) {
+            println!("Собрано: {}", root.join("target/release/fh.exe").display());
+            0
+        } else {
+            eprintln!("cargo build --release не удался");
             2
         }
     }
