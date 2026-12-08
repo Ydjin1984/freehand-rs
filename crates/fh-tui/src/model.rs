@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use fh_core::ImageInput;
-use fh_store::{Pricing, Trust};
+use fh_store::{Pricing, Session, Trust};
 use ratatui::text::Line;
 
 use fh_core::Event;
@@ -413,6 +413,8 @@ pub struct App {
     pub mouse: bool,
     /// Каталог текущей сессии.
     pub session_dir: PathBuf,
+    /// Новая сессия после /new (иначе сессия из options).
+    pub session: Option<Session>,
     /// Последний ответ модели.
     pub last_answer: Option<String>,
     /// Начало сеанса (для анимации модели).
@@ -480,6 +482,7 @@ impl App {
             skills: Vec::new(),
             mouse: true,
             session_dir: PathBuf::new(),
+            session: None,
             last_answer: None,
             started: Instant::now(),
             last_ctrl_c: None,
@@ -816,6 +819,20 @@ impl App {
     /// Забрать последнее сообщение из очереди.
     pub fn withdraw_queued(&mut self) -> Option<String> {
         self.queued.pop_back()
+    }
+
+    /// Переключиться на новую сессию и очистить ленту.
+    pub fn reset_session(&mut self, session: Session) {
+        self.session_dir = session.dir().to_path_buf();
+        self.session = Some(session);
+        self.branches.clear();
+        self.feed_cache.clear();
+        self.clear_queue();
+        self.context_used = None;
+        self.scroll = 0;
+        self.follow = true;
+        self.last_answer = None;
+        self.shared_output = None;
     }
 
     /// Сколько сообщений ждёт.

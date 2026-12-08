@@ -273,13 +273,16 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
                         UiEvent::Done(result) => {
                             let turns = app.last_turns;
                             let ok = result.is_ok();
+                            let session = app.session.as_ref().unwrap_or(&options.session);
                             if ok && turns > 0 {
-                                let _ = options.session.record_turn(turns);
+                                let _ = session.record_turn(turns);
                             }
                             if ok && (app.turn_input > 0 || app.turn_output > 0) {
-                                let _ = options
-                                    .session
-                                    .record_usage(app.turn_input, app.turn_output, app.turn_cached);
+                                let _ = session.record_usage(
+                                    app.turn_input,
+                                    app.turn_output,
+                                    app.turn_cached,
+                                );
                             }
                             app.finish(result);
                             if ok {
@@ -293,7 +296,7 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
                                 cancel = None;
                             }
                         }
-                        other => apply(&mut app, other, &options.session),
+                        other => apply(&mut app, other, &options),
                     }
                 }
             }
@@ -310,7 +313,7 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
     Ok(())
 }
 
-fn apply(app: &mut App, event: UiEvent, session: &Session) {
+fn apply(app: &mut App, event: UiEvent, options: &TuiOptions) {
     match event {
         UiEvent::Agent(event) => app.on_event(&event),
         UiEvent::Output {
@@ -330,6 +333,7 @@ fn apply(app: &mut App, event: UiEvent, session: &Session) {
             app.note = Some(output);
         }
         UiEvent::Done(result) => {
+            let session = app.session.as_ref().unwrap_or(&options.session);
             let turns = app.last_turns;
             if result.is_ok() && turns > 0 {
                 let _ = session.record_turn(turns);
@@ -459,7 +463,7 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
                 app.menu = None;
                 let no_args = [
                     "help", "quit", "exit", "status", "usage", "mcp", "skills", "copy", "diff",
-                    "init", "review", "context", "theme", "mouse", "export",
+                    "init", "review", "context", "theme", "mouse", "export", "new",
                 ];
                 if no_args.contains(&command.as_str()) {
                     app.input.set(&format!("/{command}"));
@@ -1007,6 +1011,17 @@ fn slash_command(app: &mut App) -> Action {
     if command == "elevate" {
         return Action::Elevate;
     }
+    if command == "new" {
+        let cwd = PathBuf::from(&app.cwd);
+        match fh_store::Store::new().create(&cwd, None, Some(&app.model), true) {
+            Ok(session) => {
+                app.reset_session(session);
+                app.note = Some("Новая сессия".to_string());
+            }
+            Err(err) => app.note = Some(format!("Не удалось создать сессию: {err}")),
+        }
+        return Action::None;
+    }
     if command == "export" {
         app.note = Some(match export_session(app) {
             Ok(path) => format!("Экспорт: {}", path.display()),
@@ -1385,18 +1400,21 @@ fn start_turn(
     tx: &mpsc::UnboundedSender<UiEvent>,
     prompt: &str,
 ) -> Option<CancellationToken> {
-    let messages = match options.session.load_messages() {
+    let session = app.session.as_ref().unwrap_or(&options.session);
+    let messages = match session.load_messages() {
         Ok(messages) => messages,
         Err(err) => {
             app.note = Some(err.to_string());
             return None;
         }
     };
-    let workdir = if options.session.info().cwd.trim().is_empty() {
+    let workdir = if session.info().cwd.trim().is_empty() {
         options.cwd.clone()
     } else {
-        PathBuf::from(&options.session.info().cwd)
+        PathBuf::from(&session.info().cwd)
     };
+    let transcript_path = session.transcript_path();
+    let session_dir = session.dir().to_path_buf();
     let usage_tx = tx.clone();
     let workspace = fh_store::Workspace::discover(&workdir);
     let mcp_names: Vec<String> = workspace
@@ -1413,10 +1431,10 @@ fn start_turn(
     let images = std::mem::take(&mut app.images);
     let cfg = AgentConfig {
         max_turns: options.max_turns,
-        transcript_path: options.session.transcript_path(),
+        transcript_path,
         initial_messages: messages,
         workdir: workdir.clone(),
-        session_dir: Some(options.session.dir().to_path_buf()),
+        session_dir: Some(session_dir),
         context,
         images,
         usage_sink: Some(UsageSink::new(
