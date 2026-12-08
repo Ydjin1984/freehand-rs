@@ -35,12 +35,12 @@ jobs:
         run: cargo build --workspace --release
 
   msrv:
-    name: Минимальная версия Rust (1.85)
+    name: Минимальная версия Rust (1.88)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@1.85.0
+      - uses: dtolnay/rust-toolchain@1.88.0
 
       - uses: Swatinem/rust-cache@v2
 

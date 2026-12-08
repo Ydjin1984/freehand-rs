@@ -6,7 +6,7 @@
 **Изученный коммит:** [`67dfee3`](https://github.com/microsoft/FreeHand/tree/67dfee3a8c7e3b4bb0359d8b9a77fc909db0c3e9) (2026-12-07)
 **Карта проекта:** [PROJECT_MAP.md](PROJECT_MAP.md)
 **Макет TUI:** [docs/tui-reference.md](docs/tui-reference.md)
-**Статус:** W0 закрыт (CI зелёный на stable и на Rust 1.85). План пересмотрен по второму ревью: разделены архитектурные решения и приёмка.
+**Статус:** W0 закрыт (CI зелёный на stable и на Rust 1.88). План пересмотрен по второму ревью: разделены архитектурные решения и приёмка.
 
 ---
 
@@ -295,7 +295,7 @@ gantt
 
 | Волна | Содержание | Gate | Дней |
 |---|---|---|---|
-| **W0** | workspace, i18n, CLI, CI, MSRV | закрыт: CI зелёный (stable + 1.85) | 3–5 |
+| **W0** | workspace, i18n, CLI, CI, MSRV | закрыт: CI зелёный (stable + 1.88) | 3–5 |
 | **W1** | `fh-core` (транскрипт, цикл, отмена, события), `fh-shell` (`pwsh`, Job Object), `fh-providers` `openai-chat`, `-p`/`--json` | приёмочный сценарий `12 + контракт 2 | 10–15 |
 | **W2** | `fh-store`: каталог порта, сессии, снапшоты, undo, импорт, метр, лимиты, DPAPI | перезапуск, атомарность, конфликты undo | 8–12 |
 | **W3** | `fh-tui` по макету: ветки, два разделителя, шкала, отзывчивость | gate из `docs/tui-reference.md` | 15–20 |
@@ -344,7 +344,7 @@ gantt
 | Оригинал | [microsoft/FreeHand](https://github.com/microsoft/FreeHand) — MIT |
 | Репозиторий | `Ydjin1984/freehand-rs` (видимость — позднее решение) |
 | Ветвление | `main` + `feat/<волна>-<тема>` |
-| CI | `windows-latest`: fmt, clippy `--workspace --all-targets -- -D warnings`, test, build; MSRV 1.85 |
+| CI | `windows-latest`: fmt, clippy `--workspace --all-targets -- -D warnings`, test, build; MSRV 1.88 |
 | Релизы | ZIP после M1; MSI/winget — W9 |
 | Лицензия | MIT + `NOTICE` |
 
@@ -360,7 +360,7 @@ gantt
 | Оболочка W1 | `pwsh` 7 |
 | Каталог данных | `.freehand-rs` |
 | Инструмент | `shell`, без алиаса `bash` |
-| Минимум Rust | 1.85 (проверено в CI) |
+| Минимум Rust | 1.88 (проверено в CI; зависимости тянут idna/icu 1.88) |
 
 Ожидает решения владельца:
 
