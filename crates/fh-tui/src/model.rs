@@ -289,6 +289,22 @@ pub struct MenuItem {
     pub description: String,
 }
 
+/// Меню файлов по `@`.
+#[derive(Debug)]
+pub struct FileMenu {
+    /// Пути относительно cwd.
+    pub items: Vec<String>,
+    /// Выбранный пункт.
+    pub index: usize,
+}
+
+impl FileMenu {
+    /// Новое меню.
+    pub fn new(items: Vec<String>) -> Self {
+        Self { items, index: 0 }
+    }
+}
+
 /// Меню команд по слэшу.
 #[derive(Debug)]
 pub struct Menu {
@@ -381,6 +397,10 @@ pub struct App {
     pub images: Vec<ImageInput>,
     /// Меню команд по слэшу.
     pub menu: Option<Menu>,
+    /// Меню файлов по `@`.
+    pub file_menu: Option<FileMenu>,
+    /// Последний Esc для двойного нажатия.
+    pub last_esc: Option<Instant>,
     /// Видимые строки ленты (для кликов по файлам).
     pub last_visible: Vec<String>,
     /// Верх ленты на экране.
@@ -452,6 +472,8 @@ impl App {
             trust: Trust::Always,
             images: Vec::new(),
             menu: None,
+            file_menu: None,
+            last_esc: None,
             last_visible: Vec::new(),
             feed_y: 0,
             mcp: Vec::new(),

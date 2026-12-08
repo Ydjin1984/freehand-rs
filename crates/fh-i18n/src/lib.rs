@@ -454,6 +454,11 @@ pub const CATALOG: &[Entry] = &[
         en: "Could not paste the image",
     },
     Entry {
+        key: "tui.files.title",
+        ru: "Файлы",
+        en: "Files",
+    },
+    Entry {
         key: "tui.menu.title",
         ru: "Команды",
         en: "Commands",

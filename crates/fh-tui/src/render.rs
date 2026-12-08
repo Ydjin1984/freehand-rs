@@ -118,6 +118,47 @@ pub fn render_at(frame: &mut Frame, app: &mut App, theme: Theme, now: Instant) {
         let block = Block::default().borders(Borders::ALL).title(title);
         frame.render_widget(Paragraph::new(lines).block(block), popup);
     }
+
+    if let Some(file_menu) = &app.file_menu {
+        let query = app
+            .input
+            .text()
+            .rsplit('@')
+            .next()
+            .unwrap_or("")
+            .to_lowercase();
+        let items: Vec<&String> = file_menu
+            .items
+            .iter()
+            .filter(|item| item.to_lowercase().contains(&query))
+            .collect();
+        let height = (items.len() as u16 + 2).min(16);
+        let popup = centered_rect(70, 0, area);
+        let popup = Rect {
+            x: popup.x,
+            y: area.height.saturating_sub(height + 4),
+            width: popup.width,
+            height,
+        };
+        frame.render_widget(Clear, popup);
+        let mut lines = Vec::new();
+        for (index, item) in items.iter().take(14).enumerate() {
+            let style = if index == file_menu.index {
+                extra(theme, Color::Yellow).add_modifier(Modifier::BOLD)
+            } else {
+                Style::new()
+            };
+            lines.push(Line::from(Span::styled((*item).clone(), style)));
+        }
+        let title = format!(
+            "{}  {}/{}",
+            tr(app.lang, "tui.files.title"),
+            file_menu.index + 1,
+            items.len()
+        );
+        let block = Block::default().borders(Borders::ALL).title(title);
+        frame.render_widget(Paragraph::new(lines).block(block), popup);
+    }
 }
 
 fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {

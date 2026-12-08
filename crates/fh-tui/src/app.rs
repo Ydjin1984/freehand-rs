@@ -1,7 +1,7 @@
 //! Цикл TUI: терминал, ввод, события прогона, отмена.
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use crossterm::event::{
@@ -19,7 +19,7 @@ use futures_util::StreamExt;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::model::{App, Menu, MenuItem, Theme};
+use crate::model::{App, FileMenu, Menu, MenuItem, Theme};
 use crate::render::render;
 
 /// Настройки запуска TUI.
@@ -502,6 +502,62 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
             _ => return Action::None,
         }
     }
+    if app.file_menu.is_some() {
+        match key.code {
+            KeyCode::Esc => {
+                app.file_menu = None;
+                return Action::None;
+            }
+            KeyCode::Up => {
+                if let Some(menu) = &mut app.file_menu {
+                    menu.index = menu.index.saturating_sub(1);
+                }
+                return Action::None;
+            }
+            KeyCode::Down => {
+                let count = file_matches(app).len();
+                if let Some(menu) = &mut app.file_menu {
+                    menu.index = (menu.index + 1).min(count.saturating_sub(1));
+                }
+                return Action::None;
+            }
+            KeyCode::Enter | KeyCode::Tab => {
+                let matches = file_matches(app);
+                let path = matches
+                    .get(app.file_menu.as_ref().map(|menu| menu.index).unwrap_or(0))
+                    .cloned();
+                if let Some(path) = path {
+                    insert_file(app, &path);
+                }
+                return Action::None;
+            }
+            KeyCode::Char(ch) if !ctrl && !alt => {
+                app.input.push(ch);
+                if !app.input.text().contains('@') {
+                    app.file_menu = None;
+                } else {
+                    let count = file_matches(app).len();
+                    if let Some(menu) = &mut app.file_menu {
+                        menu.index = menu.index.min(count.saturating_sub(1));
+                    }
+                }
+                return Action::None;
+            }
+            KeyCode::Backspace => {
+                app.input.backspace();
+                if !app.input.text().contains('@') {
+                    app.file_menu = None;
+                } else {
+                    let count = file_matches(app).len();
+                    if let Some(menu) = &mut app.file_menu {
+                        menu.index = menu.index.min(count.saturating_sub(1));
+                    }
+                }
+                return Action::None;
+            }
+            _ => return Action::None,
+        }
+    }
     if app.find.is_some() {
         match key.code {
             KeyCode::Enter | KeyCode::Up => {
@@ -617,7 +673,17 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
             if app.running {
                 Action::Cancel
             } else {
+                let now = Instant::now();
+                let double = app
+                    .last_esc
+                    .map(|last| now.duration_since(last) < Duration::from_secs(1))
+                    .unwrap_or(false);
+                app.last_esc = Some(now);
                 app.input.clear();
+                if double {
+                    app.clear_queue();
+                    app.note = Some("Ввод и очередь очищены".to_string());
+                }
                 Action::None
             }
         }
@@ -700,6 +766,17 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
         KeyCode::Char('p') if alt => {
             app.input.set("/model ");
             app.note = Some(tr(app.lang, "tui.model.usage").to_string());
+            Action::None
+        }
+        KeyCode::Char('@')
+            if !ctrl
+                && !alt
+                && (app.input.is_empty()
+                    || app.input.text().ends_with(' ')
+                    || app.input.text().ends_with('\n')) =>
+        {
+            app.input.push('@');
+            app.file_menu = Some(FileMenu::new(collect_files(&app.cwd, 300)));
             Action::None
         }
         KeyCode::Char('/') if !ctrl && !alt && app.input.is_empty() => {
@@ -806,6 +883,74 @@ fn ctrl_c(app: &mut App) -> Action {
     } else {
         Action::None
     }
+}
+
+fn collect_files(root: &str, limit: usize) -> Vec<String> {
+    fn walk(dir: &std::path::Path, base: &std::path::Path, out: &mut Vec<String>, limit: usize) {
+        if out.len() >= limit {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if out.len() >= limit {
+                return;
+            }
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name == ".git" || name == "target" || name == "node_modules" {
+                continue;
+            }
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                walk(&path, base, out, limit);
+            } else if kind.is_file() {
+                if let Ok(relative) = path.strip_prefix(base) {
+                    out.push(relative.to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(
+        std::path::Path::new(root),
+        std::path::Path::new(root),
+        &mut out,
+        limit,
+    );
+    out.sort();
+    out
+}
+
+fn file_matches(app: &App) -> Vec<String> {
+    let text = app.input.text();
+    let query = text.rsplit('@').next().unwrap_or("").to_lowercase();
+    app.file_menu
+        .as_ref()
+        .map(|menu| {
+            menu.items
+                .iter()
+                .filter(|item| item.to_lowercase().contains(&query))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn insert_file(app: &mut App, path: &str) {
+    let text = app.input.text();
+    if let Some(pos) = text.rfind('@') {
+        let quoted = if path.contains(' ') {
+            format!("\"{path}\"")
+        } else {
+            path.to_string()
+        };
+        app.input.set(&format!("{}@{quoted}", &text[..pos]));
+    }
+    app.file_menu = None;
 }
 
 fn menu_items(lang: Lang) -> Vec<MenuItem> {
