@@ -8,6 +8,7 @@
 fh --version
 fh doctor
 fh status
+fh models --sync
 fh skills
 fh stats
 fh check

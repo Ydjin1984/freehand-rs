@@ -115,7 +115,11 @@ enum Cmd {
     /// Показать волны порта и их статус
     Plan,
     /// Модели из models.json/default-model.json
-    Models,
+    Models {
+        /// Спросить /models у провайдеров и показать новые модели
+        #[arg(long)]
+        sync: bool,
+    },
     /// Состояние: модель, провайдер, каталог, доверие, MCP
     Status,
     /// Skills, которые видит модель в этой папке
@@ -300,8 +304,8 @@ fn main() {
     match (&cli.command, &cli.task) {
         (Some(Cmd::Doctor), _) => doctor(lang),
         (Some(Cmd::Plan), _) => plan(lang),
-        (Some(Cmd::Models), _) => {
-            std::process::exit(models_cmd(lang));
+        (Some(Cmd::Models { sync }), _) => {
+            std::process::exit(models_cmd(lang, *sync));
         }
         (Some(Cmd::Status), _) => status_command(lang, &cli),
         (Some(Cmd::Skills), _) => skills_command(lang, &cli),
@@ -371,7 +375,7 @@ fn print_help(lang: Lang) {
             println!("Команды:");
             println!("  doctor   Проверить окружение: оболочки, каталог данных, кодировку");
             println!("  plan     Показать волны порта и их статус");
-            println!("  models   Модели из models.json/default-model.json");
+            println!("  models [--sync]  Модели из models.json/default-model.json");
             println!(
                 "  status   Состояние: модель, провайдер, каталог, доверие, MCP
   skills   Skills, которые видит модель
@@ -434,7 +438,7 @@ fn print_help(lang: Lang) {
             println!("Commands:");
             println!("  doctor   Check the environment: shells, data directory, encoding");
             println!("  plan     Show the port waves and their status");
-            println!("  models   Models from models.json/default-model.json");
+            println!("  models [--sync]  Models from models.json/default-model.json");
             println!(
                 "  status   Model, provider, folder, trust, MCP
   skills   Skills the model sees here
@@ -975,7 +979,7 @@ fn mcp_call(name: &str, tool: &str, arguments: Option<&str>) -> i32 {
     0
 }
 
-fn models_cmd(lang: Lang) -> i32 {
+fn models_cmd(lang: Lang, sync: bool) -> i32 {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let workspace = Workspace::discover(&cwd);
     if workspace.providers.is_empty() {
@@ -998,6 +1002,56 @@ fn models_cmd(lang: Lang) -> i32 {
             model.id,
             provider.api.as_deref().unwrap_or("?")
         );
+    }
+    if sync {
+        let client = reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_secs(20))
+            .build();
+        let Ok(client) = client else {
+            eprintln!("HTTP-клиент не создан");
+            return 1;
+        };
+        for (provider_id, provider) in &workspace.providers {
+            let Some(base) = provider.base_url.as_deref() else {
+                continue;
+            };
+            let url = format!("{}/models", base.trim_end_matches('/'));
+            let mut request = client.get(&url);
+            if let Some(key) = provider.api_key.as_deref() {
+                request = request.bearer_auth(key);
+            }
+            match request.send() {
+                Ok(response) if response.status().is_success() => {
+                    let value: Value = response.json().unwrap_or(Value::Null);
+                    let remote: Vec<&str> = value["data"]
+                        .as_array()
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter_map(|item| item["id"].as_str())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let local: Vec<&str> = provider.models.iter().map(|m| m.id.as_str()).collect();
+                    let new: Vec<&str> = remote
+                        .iter()
+                        .copied()
+                        .filter(|id| !local.contains(id))
+                        .collect();
+                    println!(
+                        "sync {provider_id}: remote {}, new {}",
+                        remote.len(),
+                        if new.is_empty() {
+                            "—".to_string()
+                        } else {
+                            new.join(", ")
+                        }
+                    );
+                }
+                Ok(response) => println!("sync {provider_id}: HTTP {}", response.status()),
+                Err(err) => println!("sync {provider_id}: {err}"),
+            }
+        }
     }
     0
 }

@@ -47,7 +47,7 @@
 
 | Есть у нас | Чего нет |
 |---|---|
-| `fh -p`, `--json`, Chat + Anthropic, `check`, `login`/`logout` | `models sync` |
+| `fh -p`, `--json`, Chat + Anthropic, `check`, `login`/`logout`, `models --sync` | — |
 | `models.json`, `default-model.json`, `--api-base`, `--model`, `--api-key-env` | цены, выбор модели в TUI, `models --sync` |
 | `--session` (alias `--resume`), `--no-session` | `-c` (последняя сессия), `--fork`, `--effort`, `-p -` (stdin) |
 | `sessions list/show/import/export/rm` | `--all`, `--limit` |
