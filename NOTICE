@@ -1,0 +1,17 @@
+freehand-rs
+===========
+
+Этот проект — производная работа от Freehand (https://github.com/microsoft/FreeHand),
+Copyright (c) Microsoft Corporation, лицензия MIT.
+
+Оригинальный код на Python остаётся эталоном поведения. Порт на Rust
+переписывает реализацию, сохраняя наблюдаемое поведение, формат данных
+(каталог ~/.freehand, transcript.json) и интерфейс командной строки.
+
+Изменения по сравнению с оригиналом:
+  - реализация на Rust для нативной работы на Windows;
+  - русский интерфейс по умолчанию (i18n-слой, ru/en);
+  - инструмент shell выбирает pwsh / powershell.exe / cmd.exe вместо bash.
+
+Microsoft FreeHand распространяется по лицензии MIT; полный текст — в LICENSE.
+Товарные знаки Microsoft, OpenAI, Anthropic, Google принадлежат их владельцам.

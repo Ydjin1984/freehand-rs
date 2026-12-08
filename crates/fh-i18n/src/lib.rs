@@ -1,0 +1,253 @@
+//! Строки интерфейса: русский по умолчанию, английский — как переключатель.
+//!
+//! Каждый ключ обязан иметь обе локали: это проверяется тестом, чтобы
+//! русская версия не отставала от английской.
+//!
+//! Что не переводится никогда (как в оригинале): вывод команд, код, пути,
+//! сырые ответы API, названия моделей и провайдеров.
+
+/// Язык интерфейса.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Lang {
+    /// Русский (по умолчанию).
+    #[default]
+    Ru,
+    /// Английский.
+    En,
+}
+
+impl Lang {
+    /// Разбор тега: `ru`, `ru-RU`, `en`, `en-US`.
+    pub fn from_tag(tag: &str) -> Option<Self> {
+        let lower = tag.trim().to_ascii_lowercase();
+        if lower.starts_with("ru") {
+            Some(Self::Ru)
+        } else if lower.starts_with("en") {
+            Some(Self::En)
+        } else {
+            None
+        }
+    }
+
+    /// Канонический тег.
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::Ru => "ru",
+            Self::En => "en",
+        }
+    }
+
+    /// Язык из окружения (`FREEHAND_LANG`), иначе русский.
+    pub fn from_env() -> Self {
+        match std::env::var("FREEHAND_LANG") {
+            Ok(value) => Self::from_tag(&value).unwrap_or(Self::Ru),
+            Err(_) => Self::Ru,
+        }
+    }
+}
+
+/// Одна строка каталога.
+pub struct Entry {
+    /// Ключ.
+    pub key: &'static str,
+    /// Русский текст.
+    pub ru: &'static str,
+    /// Английский текст.
+    pub en: &'static str,
+}
+
+/// Каталог строк. Ключи уникальны, обе локали заполнены.
+pub const CATALOG: &[Entry] = &[
+    Entry {
+        key: "app.about",
+        ru: "Агентный харнес, который оставляет решения модели",
+        en: "An agent harness that leaves the decisions to the model",
+    },
+    Entry {
+        key: "cli.lang.help",
+        ru: "Язык интерфейса: ru или en (по умолчанию ru)",
+        en: "Interface language: ru or en (default ru)",
+    },
+    Entry {
+        key: "doctor.title",
+        ru: "Проверка окружения",
+        en: "Environment check",
+    },
+    Entry {
+        key: "doctor.pwsh",
+        ru: "PowerShell 7 (pwsh)",
+        en: "PowerShell 7 (pwsh)",
+    },
+    Entry {
+        key: "doctor.powershell",
+        ru: "Windows PowerShell 5.1",
+        en: "Windows PowerShell 5.1",
+    },
+    Entry {
+        key: "doctor.home",
+        ru: "Каталог данных",
+        en: "Data directory",
+    },
+    Entry {
+        key: "doctor.utf8",
+        ru: "Кодировка консоли UTF-8",
+        en: "Console encoding UTF-8",
+    },
+    Entry {
+        key: "doctor.ok",
+        ru: "есть",
+        en: "present",
+    },
+    Entry {
+        key: "doctor.missing",
+        ru: "нет",
+        en: "missing",
+    },
+    Entry {
+        key: "plan.title",
+        ru: "Волны порта",
+        en: "Port waves",
+    },
+    Entry {
+        key: "plan.w0",
+        ru: "W0  каркас, локализация, CI",
+        en: "W0  scaffold, i18n, CI",
+    },
+    Entry {
+        key: "plan.w1",
+        ru: "W1  агент, openai-chat, shell-инструмент",
+        en: "W1  agent, openai-chat, shell tool",
+    },
+    Entry {
+        key: "plan.w2",
+        ru: "W2  сессии, снапшоты, undo, метр",
+        en: "W2  sessions, snapshots, undo, meter",
+    },
+    Entry {
+        key: "plan.w3",
+        ru: "W3  TUI (ratatui)",
+        en: "W3  TUI (ratatui)",
+    },
+    Entry {
+        key: "plan.w4",
+        ru: "W4  провайдеры и авторизация",
+        en: "W4  providers and auth",
+    },
+    Entry {
+        key: "plan.w5",
+        ru: "W5  MCP, ACP, skills, hooks",
+        en: "W5  MCP, ACP, skills, hooks",
+    },
+    Entry {
+        key: "plan.w6",
+        ru: "W6  веб-интерфейс (axum)",
+        en: "W6  web interface (axum)",
+    },
+    Entry {
+        key: "plan.w7",
+        ru: "W7  workbench: файлы, git, терминал",
+        en: "W7  workbench: files, git, terminal",
+    },
+    Entry {
+        key: "plan.w8",
+        ru: "W8  desktop (Tauri)",
+        en: "W8  desktop (Tauri)",
+    },
+    Entry {
+        key: "plan.w9",
+        ru: "W9  MSI, winget, документация",
+        en: "W9  MSI, winget, docs",
+    },
+    Entry {
+        key: "plan.status.wip",
+        ru: "в работе",
+        en: "in progress",
+    },
+    Entry {
+        key: "plan.status.todo",
+        ru: "не начато",
+        en: "not started",
+    },
+    Entry {
+        key: "plan.hint",
+        ru: "Подробности и оценки — в PLAN.md",
+        en: "Details and estimates are in PLAN.md",
+    },
+    Entry {
+        key: "error.unknown_key",
+        ru: "неизвестный ключ строки",
+        en: "unknown string key",
+    },
+];
+
+/// Строка по ключу; при отсутствии возвращается сам ключ (видно в отладке).
+pub fn tr(lang: Lang, key: &str) -> &'static str {
+    for entry in CATALOG {
+        if entry.key == key {
+            return match lang {
+                Lang::Ru => entry.ru,
+                Lang::En => entry.en,
+            };
+        }
+    }
+    // Возвращаем утечку статической строки-ключа, чтобы подпись не исчезла.
+    Box::leak(key.to_string().into_boxed_str())
+}
+
+/// Русская форма множественного числа: 1 файл, 2 файла, 5 файлов.
+pub fn plural_ru(n: i64, one: &'static str, few: &'static str, many: &'static str) -> &'static str {
+    let n = n.abs() % 100;
+    let n1 = n % 10;
+    if n > 10 && n < 20 {
+        return many;
+    }
+    match n1 {
+        1 => one,
+        2..=4 => few,
+        _ => many,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn keys_are_unique() {
+        let mut seen = HashSet::new();
+        for entry in CATALOG {
+            assert!(seen.insert(entry.key), "дубликат ключа: {}", entry.key);
+        }
+    }
+
+    #[test]
+    fn both_locales_filled() {
+        for entry in CATALOG {
+            assert!(!entry.ru.is_empty(), "пустой ru: {}", entry.key);
+            assert!(!entry.en.is_empty(), "пустой en: {}", entry.key);
+        }
+    }
+
+    #[test]
+    fn lang_from_tag() {
+        assert_eq!(Lang::from_tag("ru-RU"), Some(Lang::Ru));
+        assert_eq!(Lang::from_tag("EN"), Some(Lang::En));
+        assert_eq!(Lang::from_tag("de"), None);
+    }
+
+    #[test]
+    fn russian_plurals() {
+        assert_eq!(plural_ru(1, "файл", "файла", "файлов"), "файл");
+        assert_eq!(plural_ru(2, "файл", "файла", "файлов"), "файла");
+        assert_eq!(plural_ru(5, "файл", "файла", "файлов"), "файлов");
+        assert_eq!(plural_ru(11, "файл", "файла", "файлов"), "файлов");
+        assert_eq!(plural_ru(21, "файл", "файла", "файлов"), "файл");
+    }
+
+    #[test]
+    fn translation_lookup() {
+        assert_eq!(tr(Lang::Ru, "doctor.title"), "Проверка окружения");
+        assert_eq!(tr(Lang::En, "doctor.title"), "Environment check");
+    }
+}

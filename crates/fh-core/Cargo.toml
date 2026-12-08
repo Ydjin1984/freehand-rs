@@ -1,0 +1,13 @@
+[package]
+name = "fh-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Ядро агента freehand-rs: сообщения, транскрипт, цикл"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }

@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/fh-core",
+    "crates/fh-i18n",
+    "crates/fh-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+authors = ["Ydjin1984"]
+repository = "https://github.com/Ydjin1984/freehand-rs"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+clap = { version = "4", features = ["derive"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
