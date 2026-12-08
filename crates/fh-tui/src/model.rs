@@ -419,6 +419,10 @@ pub struct App {
     pub effort: Option<String>,
     /// Включено thinking.
     pub thinking: bool,
+    /// Vim-режим включён.
+    pub vim: bool,
+    /// Vim normal mode (иначе insert).
+    pub vim_normal: bool,
     /// Последний ответ модели.
     pub last_answer: Option<String>,
     /// Начало сеанса (для анимации модели).
@@ -489,6 +493,8 @@ impl App {
             session: None,
             effort: None,
             thinking: false,
+            vim: false,
+            vim_normal: true,
             last_answer: None,
             started: Instant::now(),
             last_ctrl_c: None,

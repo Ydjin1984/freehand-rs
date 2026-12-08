@@ -464,6 +464,7 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
                 let no_args = [
                     "help", "quit", "exit", "status", "usage", "mcp", "skills", "copy", "diff",
                     "init", "review", "context", "theme", "mouse", "export", "new", "undo", "fork",
+                    "vim",
                 ];
                 if no_args.contains(&command.as_str()) {
                     app.input.set(&format!("/{command}"));
@@ -593,6 +594,40 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
                 return Action::None;
             }
             _ => return Action::None,
+        }
+    }
+    if app.vim {
+        if app.vim_normal {
+            match key.code {
+                KeyCode::Esc => return Action::None,
+                KeyCode::Char('i') => app.vim_normal = false,
+                KeyCode::Char('a') => {
+                    app.input.right();
+                    app.vim_normal = false;
+                }
+                KeyCode::Char('I') => {
+                    app.input.home();
+                    app.vim_normal = false;
+                }
+                KeyCode::Char('A') => {
+                    app.input.end();
+                    app.vim_normal = false;
+                }
+                KeyCode::Char('h') => app.input.left(),
+                KeyCode::Char('l') => app.input.right(),
+                KeyCode::Char('0') => app.input.home(),
+                KeyCode::Char('$') => app.input.end(),
+                KeyCode::Char('x') => {
+                    app.input.delete();
+                }
+                KeyCode::Char('j') | KeyCode::Char('k') => {}
+                _ => {}
+            }
+            return Action::None;
+        }
+        if key.code == KeyCode::Esc {
+            app.vim_normal = true;
+            return Action::None;
         }
     }
     match key.code {
@@ -1058,6 +1093,16 @@ fn slash_command(app: &mut App) -> Action {
             "Thinking: {}",
             if app.thinking { "on" } else { "off" }
         ));
+        return Action::None;
+    }
+    if command == "vim" {
+        app.vim = !app.vim;
+        app.vim_normal = app.vim;
+        app.note = Some(if app.vim {
+            "VIM: normal (i — ввод, Esc — normal)".to_string()
+        } else {
+            "VIM выключен".to_string()
+        });
         return Action::None;
     }
     if command == "fork" {

@@ -296,8 +296,22 @@ fn status_line(app: &App, theme: Theme, width: usize, now: Instant) -> Line<'sta
     } else {
         String::new()
     };
-    let right_width =
-        width_of(&cost) + width_of(label) + 1 + width_of(&bar) + 1 + width_of(&percent_text);
+    let mode = if app.vim {
+        if app.vim_normal {
+            "VIM:N "
+        } else {
+            "VIM:I "
+        }
+    } else {
+        ""
+    };
+    let right_width = width_of(&cost)
+        + width_of(mode)
+        + width_of(label)
+        + 1
+        + width_of(&bar)
+        + 1
+        + width_of(&percent_text);
     let gap = width
         .saturating_sub(width_of(&model))
         .saturating_sub(right_width);
@@ -328,6 +342,7 @@ fn status_line(app: &App, theme: Theme, width: usize, now: Instant) -> Line<'sta
     spans.extend([
         Span::raw(" ".repeat(gap)),
         Span::styled(cost, dim(theme)),
+        Span::styled(mode, extra(theme, Color::Yellow)),
         Span::styled(label, dim(theme)),
         Span::raw(" "),
         Span::styled(bar, bar_style),

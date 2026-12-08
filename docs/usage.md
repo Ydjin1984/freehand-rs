@@ -114,6 +114,7 @@ flowchart TB
 | `/thinking [on|off]` | включить/выключить thinking |
 | `/login <provider> <key>` | сохранить ключ в `auth.json` |
 | `/logout <provider>` | удалить ключ |
+| `/vim` | включить/выключить Vim normal/insert |
 | `/export` | экспорт сессии в `fh-export-*.md` |
 | `/rename <имя>` | переименовать сессию |
 | `/copy` | скопировать последний ответ |
