@@ -14,7 +14,7 @@ pub use config::{Config, Trust};
 pub use import::ImportReport;
 pub use session::{Session, SessionInfo, SessionRow, Store};
 pub use snapshot::{ChangeRow, SnapshotError, SnapshotId, Snapshots, UndoReport};
-pub use workspace::{McpServer, ModelInfo, ProviderConfig, Resolved, Settings, Workspace};
+pub use workspace::{McpServer, ModelInfo, Pricing, ProviderConfig, Resolved, Settings, Workspace};
 
 use std::io::Write;
 use std::path::{Path, PathBuf};

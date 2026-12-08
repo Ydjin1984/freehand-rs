@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use fh_core::ImageInput;
-use fh_store::Trust;
+use fh_store::{Pricing, Trust};
 use ratatui::text::Line;
 
 use fh_core::Event;
@@ -365,6 +365,12 @@ pub struct App {
     pub turn_output: u64,
     /// Токены из кэша за ход.
     pub turn_cached: u64,
+    /// Цены модели за миллион токенов.
+    pub pricing: Option<Pricing>,
+    /// Стоимость текущего хода.
+    pub turn_cost: f64,
+    /// Стоимость всех ходов.
+    pub total_cost: f64,
     /// Политика доверия к инструкциям проекта.
     pub trust: Trust,
     /// Приложенные изображения.
@@ -434,6 +440,9 @@ impl App {
             turn_input: 0,
             turn_output: 0,
             turn_cached: 0,
+            pricing: None,
+            turn_cost: 0.0,
+            total_cost: 0.0,
             trust: Trust::Always,
             images: Vec::new(),
             menu: None,
@@ -475,6 +484,7 @@ impl App {
         self.turn_input = 0;
         self.turn_output = 0;
         self.turn_cached = 0;
+        self.turn_cost = 0.0;
         self.images.clear();
         self.menu = None;
         self.pasted_lines = None;
@@ -689,6 +699,11 @@ impl App {
         self.turn_input = self.turn_input.saturating_add(input);
         self.turn_output = self.turn_output.saturating_add(output);
         self.turn_cached = self.turn_cached.saturating_add(cached);
+        if let Some(pricing) = self.pricing {
+            let cost = pricing.cost(input, output, cached);
+            self.turn_cost += cost;
+            self.total_cost += cost;
+        }
     }
 
     /// Процент контекста, если известны токены и окно.
@@ -1269,8 +1284,14 @@ mod tests {
     fn usage_updates_context_and_turn() {
         let mut app = App::new(Lang::Ru, "m", "c");
         app.context_window = Some(200);
-        app.add_usage(100, 50, 0);
+        app.pricing = Some(Pricing {
+            input: 1.0,
+            output: 2.0,
+            cache_read: 0.5,
+        });
+        app.add_usage(100, 50, 20);
         assert_eq!(app.context_used, Some(150));
+        assert!((app.turn_cost - 0.00019).abs() < 1e-9);
         assert_eq!(app.context_percent(), Some(75));
         assert_eq!(app.turn_input, 100);
         assert_eq!(app.turn_output, 50);

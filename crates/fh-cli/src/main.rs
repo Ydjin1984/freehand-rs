@@ -941,6 +941,7 @@ fn run_tui(cli: &Cli, lang: Lang) -> i32 {
         cwd,
         max_turns: cli.max_turns,
         context_window: cli.context_window.or(resolved.context_window),
+        pricing: resolved.pricing,
         color,
         ascii: cli.ascii,
         session,

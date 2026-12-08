@@ -6,6 +6,30 @@ use std::path::Path;
 use serde::Deserialize;
 use serde_json::Value;
 
+/// Цены модели за миллион токенов.
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+pub struct Pricing {
+    /// Вход.
+    #[serde(default)]
+    pub input: f64,
+    /// Выход.
+    #[serde(default)]
+    pub output: f64,
+    /// Вход из кэша.
+    #[serde(default, rename = "cacheRead")]
+    pub cache_read: f64,
+}
+
+impl Pricing {
+    /// Стоимость запроса в долларах.
+    pub fn cost(&self, input: u64, output: u64, cached: u64) -> f64 {
+        let fresh = input.saturating_sub(cached) as f64 * self.input;
+        let cached = cached as f64 * self.cache_read;
+        let output = output as f64 * self.output;
+        (fresh + cached + output) / 1_000_000.0
+    }
+}
+
 /// Описание модели из models.json.
 #[derive(Debug, Clone, Deserialize)]
 pub struct ModelInfo {
@@ -26,6 +50,9 @@ pub struct ModelInfo {
     /// Типы входа.
     #[serde(default)]
     pub input: Vec<String>,
+    /// Цены за миллион токенов.
+    #[serde(default)]
+    pub pricing: Option<Pricing>,
 }
 
 /// Провайдер из models.json.
@@ -86,6 +113,9 @@ pub struct DefaultModel {
     /// Максимум выходных токенов.
     #[serde(default, rename = "maxTokens")]
     pub max_tokens: Option<u64>,
+    /// Цены за миллион токенов.
+    #[serde(default)]
+    pub pricing: Option<Pricing>,
 }
 
 /// settings.json.
@@ -146,6 +176,8 @@ pub struct Resolved {
     pub api_key: Option<String>,
     /// Окно контекста.
     pub context_window: Option<u64>,
+    /// Цены за миллион токенов.
+    pub pricing: Option<Pricing>,
 }
 
 impl Workspace {
@@ -274,6 +306,12 @@ impl Workspace {
                 .and_then(|p| p.models.iter().find(|m| m.id == model_id))
                 .and_then(|m| m.context_window)
         });
+        let pricing = default.and_then(|d| d.pricing).or_else(|| {
+            provider
+                .as_ref()
+                .and_then(|p| p.models.iter().find(|m| m.id == model_id))
+                .and_then(|m| m.pricing)
+        });
 
         Some(Resolved {
             provider: provider_id.unwrap_or_else(|| "davinchi".to_string()),
@@ -282,6 +320,7 @@ impl Workspace {
             api,
             api_key: key,
             context_window,
+            pricing,
         })
     }
 

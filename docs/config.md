@@ -38,13 +38,16 @@
           "name": "Kibborg Flash v5.7",
           "contextWindow": 262144,
           "maxTokens": 128000,
-          "input": ["text", "image"]
+          "input": ["text", "image"],
+          "pricing": { "input": 0.27, "output": 1.10, "cacheRead": 0.07 }
         }
       ]
     }
   }
 }
 ```
+
+`pricing` — доллары за миллион токенов; `cacheRead` — цена кэшированного входа. Без него `/usage` показывает `cost —`.
 
 `default-model.json`:
 

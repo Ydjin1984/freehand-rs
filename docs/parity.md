@@ -11,7 +11,7 @@
 Главное, чего не хватает для поведения «как оригинал»:
 
 1. Контекст первого сообщения: environment, `AGENTS.md`/`CLAUDE.md`, skills — уже есть; MCP-нота ещё нет, статусной строки нет.
-2. Статусная строка после хода (turn, context, tokens, cached, elapsed) — уже есть; cost пока нет.
+2. Статусная строка после хода (turn, context, tokens, cached, cost, elapsed) — уже есть (cost при наличии `pricing` в models.json).
 3. Провайдеры: Responses, Copilot, Bedrock/Azure/Vertex; Anthropic Messages и OpenAI Chat уже есть.
 4. MCP HTTP и stdio уже есть (list/tools/call); ACP, hooks и пользовательские команды — нет.
 5. Веб-интерфейс, desktop, workbench (файлы, git, терминалы) — нет.
@@ -28,7 +28,7 @@
 |---|---|---|---|
 | Цикл, инструмент, транскрипт | один `bash`, правки транскрипта между ходами, отмена | `shell`/PowerShell, правки между ходами, отмена, Job Object | частично: нет статусной строки, изображений, retry |
 | Контекст первого сообщения | environment + AGENTS/CLAUDE + skills + MCP | environment + AGENTS/CLAUDE + skills + `<mcp>` | частично |
-| Метр, стоимость, лимиты | токены, cached, cost, context window, max_cost | usage, cached, шкала, `--context-window`; без cost/лимитов | частично |
+| Метр, стоимость, лимиты | токены, cached, cost, context window, max_cost | usage, cached, cost по `pricing`, шкала, `--context-window`; без лимитов | частично |
 | Сессии | create/resume/fork/rename/export/rm/stats/gc | create/resume/import/undo | частично |
 | TUI | 20 клавиш, 25 слэш-команд, `!`/`@` | основные клавиши, 4 команды | частично |
 | CLI | 15 подкоманд, `-c`/`--resume`/`--fork`/`--effort` | 6 подкоманд (doctor, models, mcp, sessions, plan, undo) | частично |
@@ -104,7 +104,7 @@
 
 | Приоритет | Работа | Оценка |
 |---|---|---|
-| P0 | Responses, cost; Anthropic, cached, MCP-нота, изображения, retry/backoff, environment/AGENTS/skills и статусная строка уже есть | 1–3 дня |
+| P0 | Responses; Anthropic, cached, cost, MCP-нота, изображения, retry/backoff, environment/AGENTS/skills и статусная строка уже есть | 1–3 дня |
 | P1 | Остальные клавиши и 21 слэш-команда, `!`, `@`, fork/export/stats, `-c` | 5–7 дней |
 | P2 | MCP, ACP, skills, пользовательские команды, hooks, trust | 8–12 дней |
 | P3 | Web (HTTP+SSE), workbench (файлы/git/PTY), desktop | 30–45 дней |

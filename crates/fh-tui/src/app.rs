@@ -40,6 +40,8 @@ pub struct TuiOptions {
     pub max_turns: u32,
     /// Окно контекста модели в токенах (для шкалы).
     pub context_window: Option<u64>,
+    /// Цены модели за миллион токенов.
+    pub pricing: Option<fh_store::Pricing>,
     /// Цвет.
     pub color: bool,
     /// ASCII-символы.
@@ -893,15 +895,21 @@ fn slash_command(app: &mut App) -> Action {
             Action::None
         }
         "usage" => {
+            let cost = if app.pricing.is_some() {
+                format!("${:.6}", app.turn_cost)
+            } else {
+                "—".to_string()
+            };
             app.note = Some(format!(
-                "{}: context {} · in {} out {} · cached {}",
+                "{}: context {} · in {} out {} · cached {} · cost {}",
                 tr(app.lang, "tui.usage"),
                 app.context_used
                     .map(|used| used.to_string())
                     .unwrap_or_else(|| "—".to_string()),
                 app.turn_input,
                 app.turn_output,
-                app.turn_cached
+                app.turn_cached,
+                cost
             ));
             Action::None
         }
@@ -1218,16 +1226,25 @@ fn start_turn(
         )),
         ..AgentConfig::default()
     };
-    let (api, base, key) = workspace
+    let (api, base, key, pricing) = workspace
         .resolve(Some(&app.model), None, None)
-        .map(|resolved| (resolved.api, resolved.base_url, resolved.api_key))
+        .map(|resolved| {
+            (
+                resolved.api,
+                resolved.base_url,
+                resolved.api_key,
+                resolved.pricing,
+            )
+        })
         .unwrap_or_else(|| {
             (
                 options.api.clone(),
                 options.api_base.clone(),
                 options.api_key.clone(),
+                options.pricing,
             )
         });
+    app.pricing = pricing;
     let client = ChatClient::with_api(api, base, app.model.clone(), key);
     let shell_cfg = ShellConfig {
         cwd: workdir,
