@@ -7,6 +7,7 @@
 **Оригинал:** [microsoft/FreeHand](https://github.com/microsoft/FreeHand) — Python-версия, MIT, Microsoft Research (AgentOpt series).
 **Карта проекта:** [PROJECT_MAP.md](PROJECT_MAP.md) — с чего начинать любую задачу.
 **План порта:** [PLAN.md](PLAN.md) — контракты, волны, сроки, критерии готовности.
+**Макет TUI:** [docs/tui-reference.md](docs/tui-reference.md) — эталон интерфейса терминала (W3).
 **Правила для агентов:** [AGENTS.md](AGENTS.md).
 
 ## Статус
