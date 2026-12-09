@@ -146,11 +146,15 @@ async fn compaction_replaces_the_head_with_a_summary() {
 
     let client = ChatClient::new(format!("http://{addr}/v1"), "test-model", None);
     let executor = FakeExecutor;
+    let archive_dir =
+        std::env::temp_dir().join(format!("fh-compact-archive-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&archive_dir);
     let transcript = transcript_path("on").await;
     let cfg = AgentConfig {
         max_turns: 5,
         transcript_path: transcript.clone(),
         compaction: enabled_immediately(),
+        out_dir: Some(archive_dir.clone()),
         ..AgentConfig::default()
     };
 
@@ -213,6 +217,17 @@ async fn compaction_replaces_the_head_with_a_summary() {
         "первое сообщение — сводка: {first}"
     );
     assert!(first.contains("сделать"), "сводка сохранена");
+
+    // Архив свёрнутой истории: исходные сообщения можно восстановить.
+    let archives: Vec<_> = std::fs::read_dir(&archive_dir)
+        .expect("каталог архива")
+        .flatten()
+        .collect();
+    assert!(!archives.is_empty(), "архив создан");
+    let body = std::fs::read_to_string(archives[0].path()).expect("архив");
+    assert!(body.contains("\"items\""), "форма {{\"items\": [...]}}");
+    assert!(body.contains("подробность"), "в архиве исходные сообщения");
+    let _ = std::fs::remove_dir_all(&archive_dir);
     let _ = std::fs::remove_file(&transcript);
 }
 
