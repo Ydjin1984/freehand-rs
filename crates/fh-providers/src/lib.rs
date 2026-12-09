@@ -882,9 +882,45 @@ where
             tokio::time::sleep(delay).await;
             continue;
         }
-        let body: String = body.chars().take(500).collect();
-        return Err(ProviderError::Http { status, body });
+        return Err(ProviderError::Http {
+            status,
+            body: error_body(&body),
+        });
     }
+}
+
+/// Тело ошибки для человека: HTML-заглушка сводится к заголовку или тексту без тегов.
+fn error_body(body: &str) -> String {
+    let text = body.trim();
+    if !text.contains('<') {
+        return text.chars().take(300).collect();
+    }
+    let lower = text.to_ascii_lowercase();
+    if let Some(start) = lower.find("<title>") {
+        let rest = &text[start + "<title>".len()..];
+        if let Some(end) = rest.to_ascii_lowercase().find("</title>") {
+            let title = rest[..end].trim();
+            if !title.is_empty() {
+                return title.chars().take(200).collect();
+            }
+        }
+    }
+    let mut out = String::new();
+    let mut inside = false;
+    for ch in text.chars() {
+        match ch {
+            '<' => inside = true,
+            '>' => inside = false,
+            _ if !inside => out.push(ch),
+            _ => {}
+        }
+    }
+    out.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(200)
+        .collect()
 }
 
 /// Пауза перед повтором после обрыва потока: `0.2·2^n` секунд.
