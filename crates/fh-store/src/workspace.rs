@@ -146,6 +146,8 @@ pub struct McpServer {
     pub args: Vec<String>,
     /// Переменные окружения команды.
     pub env: BTreeMap<String, String>,
+    /// Держать stdio-сервер живым между вызовами (persistent).
+    pub persistent: bool,
 }
 
 /// Рабочая конфигурация проекта.
@@ -390,6 +392,10 @@ fn read_mcp_entries(path: &Path, key: &str) -> Vec<McpServer> {
                 .get("description")
                 .and_then(Value::as_str)
                 .map(str::to_string),
+            persistent: server
+                .get("persistent")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             headers: server
                 .get("headers")
                 .and_then(Value::as_object)

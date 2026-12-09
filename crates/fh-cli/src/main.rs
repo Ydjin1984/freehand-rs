@@ -240,6 +240,9 @@ enum McpCmd {
         /// Команда stdio-сервера (всё после --)
         #[arg(last = true)]
         command: Vec<String>,
+        /// Держать stdio-сервер живым между вызовами
+        #[arg(long)]
+        persistent: bool,
     },
     /// Удалить сервер из mcp.json
     Remove {
@@ -349,7 +352,12 @@ fn main() {
         (Some(Cmd::Mcp { action }), _) => {
             let code = match action {
                 McpCmd::List => mcp_list(lang),
-                McpCmd::Add { name, url, command } => mcp_add(name, url.as_deref(), command),
+                McpCmd::Add {
+                    name,
+                    url,
+                    command,
+                    persistent,
+                } => mcp_add(name, url.as_deref(), command, *persistent),
                 McpCmd::Remove { name } => mcp_remove(name),
                 McpCmd::Tools { server, tool } => mcp_tools(server, tool.as_deref()),
                 McpCmd::Resources { server } => mcp_resources(server),
@@ -610,13 +618,19 @@ fn mcp_save(path: &std::path::Path, root: &Value) -> i32 {
 }
 
 /// Добавить сервер в `mcp.json` (как `freehand mcp add`).
-fn mcp_add(name: &str, url: Option<&str>, command: &[String]) -> i32 {
-    mcp_add_at(&mcp_config_path(), name, url, command)
+fn mcp_add(name: &str, url: Option<&str>, command: &[String], persistent: bool) -> i32 {
+    mcp_add_at(&mcp_config_path(), name, url, command, persistent)
 }
 
 /// Добавить сервер в указанный файл (тестируется без смены cwd).
-fn mcp_add_at(path: &std::path::Path, name: &str, url: Option<&str>, command: &[String]) -> i32 {
-    let entry = match (url, command.split_first()) {
+fn mcp_add_at(
+    path: &std::path::Path,
+    name: &str,
+    url: Option<&str>,
+    command: &[String],
+    persistent: bool,
+) -> i32 {
+    let mut entry = match (url, command.split_first()) {
         (Some(url), _) => json!({ "url": url }),
         (None, Some((program, rest))) => json!({ "command": program, "args": rest }),
         (None, None) => {
@@ -630,6 +644,9 @@ fn mcp_add_at(path: &std::path::Path, name: &str, url: Option<&str>, command: &[
         .unwrap_or_else(|| json!({ "mcpServers": {} }));
     if !root.get("mcpServers").is_some_and(Value::is_object) {
         root["mcpServers"] = json!({});
+    }
+    if persistent {
+        entry["persistent"] = json!(true);
     }
     root["mcpServers"][name] = entry;
     let code = mcp_save(path, &root);
@@ -2721,7 +2738,7 @@ mod mcp_tests {
         std::fs::create_dir_all(&dir).expect("каталог");
         let path = dir.join("mcp.json");
         assert_eq!(
-            mcp_add_at(&path, "ctx", Some("http://127.0.0.1:1/mcp"), &[]),
+            mcp_add_at(&path, "ctx", Some("http://127.0.0.1:1/mcp"), &[], false),
             0
         );
         assert!(mcp_servers(&path).contains_key("ctx"), "сервер записан");
