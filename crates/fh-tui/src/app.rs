@@ -1,6 +1,7 @@
 //! Цикл TUI: терминал, ввод, события прогона, отмена.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -150,6 +151,17 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
                                 let prompt = app.input.text();
                                 if !prompt.trim().is_empty() {
                                     app.input.clear();
+                                    let taken: Vec<String> =
+                                        menu_items(app.lang).iter().map(|item| item.command.clone()).collect();
+                                    let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
+                                    let expanded = fh_core::expand_command(
+                                        Path::new(&app.cwd),
+                                        &fh_store::home(),
+                                        app.trust == fh_store::Trust::Always,
+                                        &taken,
+                                        &prompt,
+                                    );
+                                    let prompt = expanded.unwrap_or(prompt);
                                     cancel = start_turn(&mut app, &options, &tx, &prompt);
                                 }
                             }
@@ -2088,6 +2100,15 @@ fn start_turn(
     );
     let images = std::mem::take(&mut app.images);
     let out_dir = session_dir.join("outputs");
+    // Хуки человека из домашнего config.json (hooks.py): pre_bash блокирует команду.
+    let hooks = fh_core::HookSet::new(&fh_store::home(), &workdir);
+    let hook_session = session.info().id.clone();
+    let pre_hooks = hooks.clone();
+    let pre_session = hook_session.clone();
+    let post_hooks = hooks.clone();
+    let post_session = hook_session.clone();
+    let turn_hooks = hooks.clone();
+    let turn_session = hook_session;
     let mut cfg = AgentConfig {
         max_turns: options.max_turns,
         // Интерактивная сессия: модели говорят, что ответ без вызова завершает ход.
@@ -2110,6 +2131,17 @@ fn start_turn(
                 });
             },
         )),
+        pre_bash: Some(Arc::new(move |command: &str| {
+            pre_hooks.pre_bash(&pre_session, command)
+        })),
+        post_bash: Some(Arc::new(
+            move |command: &str, exit_code: i32, duration_s: f64| {
+                post_hooks.post_bash(&post_session, command, exit_code, duration_s);
+            },
+        )),
+        post_turn: Some(Arc::new(move |turn: u32| {
+            turn_hooks.post_turn(&turn_session, turn);
+        })),
         ..AgentConfig::default()
     };
     let (api, base, key, pricing) = workspace

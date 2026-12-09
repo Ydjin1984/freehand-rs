@@ -96,6 +96,18 @@ struct Cli {
     #[arg(long = "session", alias = "resume")]
     session: Option<String>,
 
+    /// Продолжить последнюю сессию этого каталога
+    #[arg(short = 'c', long = "continue")]
+    cont: bool,
+
+    /// Ответвить открытую сессию: новая копия, оригинал не меняется
+    #[arg(long = "fork")]
+    fork: bool,
+
+    /// Уровень reasoning: none, low, medium, high, xhigh, max
+    #[arg(long = "effort", value_name = "LEVEL")]
+    effort: Option<String>,
+
     /// Не создавать сессию: транскрипт во временном файле
     #[arg(long = "no-session")]
     no_session: bool,
@@ -518,6 +530,9 @@ fn print_help(lang: Lang) {
             println!("      --dry-run           не исполнять, показать команды");
             println!("      --cwd <путь>        рабочий каталог");
             println!("      --session <id>      продолжить сессию");
+            println!("  -c, --continue          продолжить последнюю сессию каталога");
+            println!("      --fork              копия открытой сессии, оригинал не меняется");
+            println!("      --effort <уровень>  none|low|medium|high|xhigh|max");
             println!("      --no-session        не создавать сессию");
             println!("      --no-color          без цвета (как NO_COLOR)");
             println!("      --ascii             ASCII-символы вместо рамок");
@@ -591,6 +606,9 @@ fn print_help(lang: Lang) {
             println!("      --dry-run          do not execute, show commands");
             println!("      --cwd <path>       working directory");
             println!("      --session <id>     continue a session");
+            println!("  -c, --continue         continue the last session of this folder");
+            println!("      --fork             fork the open session; the original stays");
+            println!("      --effort <level>   none|low|medium|high|xhigh|max");
             println!("      --no-session       do not create a session");
             println!("      --no-color         no color (like NO_COLOR)");
             println!("      --ascii            ASCII glyphs instead of box drawing");
@@ -1824,6 +1842,18 @@ fn run_tui(cli: &Cli, lang: Lang) -> i32 {
 }
 
 fn run_cli(cli: &Cli, lang: Lang, task: &str) -> i32 {
+    // `-p -` читает задачу из stdin, как оригинал.
+    let task = if task == "-" {
+        let mut text = String::new();
+        if std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).is_err() {
+            eprintln!("Не удалось прочитать задачу из stdin");
+            return 2;
+        }
+        text
+    } else {
+        task.to_string()
+    };
+    let task = task.as_str();
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -1842,6 +1872,10 @@ async fn run_task_async(cli: &Cli, lang: Lang, task: &str) -> i32 {
         .cwd
         .clone()
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    // `/init`, `/review`, скилл по имени или файл `commands/NAME.md` — это сообщение.
+    let trusted = fh_store::Config::load().trust == fh_store::Trust::Always;
+    let expanded = fh_core::expand_command(&workdir, &fh_store::home(), trusted, &[], task);
+    let task = expanded.as_deref().unwrap_or(task);
     let workspace = Workspace::discover(&workdir);
     let Some(resolved) = workspace.resolve(
         cli.model.as_deref(),
@@ -1875,7 +1909,22 @@ async fn run_task_async(cli: &Cli, lang: Lang, task: &str) -> i32 {
     let mut opened: Option<fh_store::Session> = None;
     let mut initial = Vec::new();
     let mut session_dir = None;
-    if let Some(prefix) = &cli.session {
+    // `-c` продолжает последнюю сессию этого каталога.
+    let mut open_prefix = cli.session.clone();
+    if cli.cont && open_prefix.is_none() {
+        match store.latest_for(&workdir) {
+            Ok(Some(row)) => open_prefix = Some(row.id.clone()),
+            Ok(None) => {
+                eprintln!("В этом каталоге ещё нет сессий");
+                return 2;
+            }
+            Err(err) => {
+                eprintln!("Не удалось найти сессию: {err}");
+                return 2;
+            }
+        }
+    }
+    if let Some(prefix) = &open_prefix {
         match store.open(prefix) {
             Ok(session) => {
                 if cli.cwd.is_none() && !session.info().cwd.trim().is_empty() {
@@ -1917,6 +1966,29 @@ async fn run_task_async(cli: &Cli, lang: Lang, task: &str) -> i32 {
         }
     }
 
+    // `--fork`: копия открытой сессии, оригинал остаётся нетронутым.
+    if cli.fork {
+        if let Some(session) = &opened {
+            let messages = session.load_messages().unwrap_or_default();
+            match store.create(&workdir, Some(&cli.provider), Some(&model), false) {
+                Ok(forked) => {
+                    if let Ok(text) = serde_json::to_string_pretty(&messages) {
+                        let _ = std::fs::write(forked.transcript_path(), text);
+                    }
+                    if !cli.json {
+                        eprintln!("Ответвлена сессия {}", forked.info().id);
+                    }
+                    session_dir = Some(forked.dir().to_path_buf());
+                    opened = Some(forked);
+                }
+                Err(err) => {
+                    eprintln!("Не удалось ответвить сессию: {err}");
+                    return 2;
+                }
+            }
+        }
+    }
+
     let transcript_path = match &opened {
         Some(session) => session.transcript_path(),
         None => std::env::temp_dir().join(format!(
@@ -1935,7 +2007,8 @@ async fn run_task_async(cli: &Cli, lang: Lang, task: &str) -> i32 {
         ..ShellConfig::default()
     };
 
-    let client = ChatClient::with_api(api, api_base, model, api_key);
+    let client =
+        ChatClient::with_api(api, api_base, model, api_key).with_options(cli.effort.clone(), false);
     let executor = ShellExecutor::new(shell_cfg);
     let config = fh_store::Config::load();
     let mcp_names: Vec<String> = workspace
@@ -1969,6 +2042,21 @@ async fn run_task_async(cli: &Cli, lang: Lang, task: &str) -> i32 {
     });
     let compaction = fh_core::compaction_settings(&compaction_config);
     let out_dir = session_dir.as_ref().map(|dir| dir.join("outputs"));
+    // Хуки человека из домашнего config.json: pre_bash может отменить команду.
+    let hook_session = opened
+        .as_ref()
+        .map(|session| session.info().id.clone())
+        .unwrap_or_default();
+    let hooks = fh_core::HookSet::new(&fh_store::home(), &workdir);
+    if !hook_session.is_empty() {
+        hooks.on_session_start(&hook_session);
+    }
+    let pre_hooks = hooks.clone();
+    let pre_session = hook_session.clone();
+    let post_hooks = hooks.clone();
+    let post_session = hook_session.clone();
+    let turn_hooks = hooks.clone();
+    let turn_session = hook_session.clone();
     let cfg = AgentConfig {
         max_turns: cli.max_turns,
         transcript_path,
@@ -1984,6 +2072,17 @@ async fn run_task_async(cli: &Cli, lang: Lang, task: &str) -> i32 {
         pricing: resolved.pricing,
         max_cost_usd: cli.max_cost,
         progress_updates: config.progress_updates == Some(true),
+        pre_bash: Some(Arc::new(move |command: &str| {
+            pre_hooks.pre_bash(&pre_session, command)
+        })),
+        post_bash: Some(Arc::new(
+            move |command: &str, exit_code: i32, duration_s: f64| {
+                post_hooks.post_bash(&post_session, command, exit_code, duration_s);
+            },
+        )),
+        post_turn: Some(Arc::new(move |turn: u32| {
+            turn_hooks.post_turn(&turn_session, turn);
+        })),
         ..AgentConfig::default()
     };
 

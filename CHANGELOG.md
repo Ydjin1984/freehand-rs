@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.4.0 — 2026-12-09
+
+Паритет с оригиналом по агентному циклу, командам и хукам.
+
+### Что вошло
+
+| Область | Итог |
+|---|---|
+| Промпт | в системный промпт вернулась строка оригинала про изображения: формат `{image_part}` подставляется по API (`an image_url part`, `an input_image part`, `an image block`) |
+| CLI | `-c/--continue` (последняя сессия каталога), `--fork` (копия сессии), `--effort` (уровень reasoning), `-p -` (задача из stdin) |
+| Команды | порт `usercommands.py`: `/init`, `/review`, скиллы по имени и файлы `~/.freehand-rs/commands/NAME.md` / `<repo>/.freehand/commands/NAME.md`; `$ARGUMENTS` подставляется, имя команды из меню TUI не перекрывается |
+| Хуки | порт `hooks.py`: `on_session_start`, `pre_bash` (ненулевой выход блокирует команду и возвращает модели причину), `post_bash`, `post_turn` из домашнего `config.json`; таймаут 15 с (до 120) и причина отказа до 1000 символов |
+| Учёт | убран двойной учёт usage сводки контекста |
+
+### Проверки
+
+- 196 тестов (включая новые для команд и хуков), `cargo fmt --all --check`, `clippy -D warnings`, release-сборка.
+- Снимки TUI не изменились.
+
+### Что ещё не совпадает с оригиналом
+
+- ACP (`freehand acp`), браузерный интерфейс (`freehand web`), desktop и workbench.
+- Провайдеры: Responses WebSocket, Copilot, Bedrock/Azure/Vertex.
+- MCP: sampling/roots/elicitation.
+- Экспорт HTML, статистика по моделям, `gc` по дням.
+
 ## 1.3.0 — 2026-12-09
 
 Обновление из интерфейса, версия и скорость генерации, скиллы из установщиков.

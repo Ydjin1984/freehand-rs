@@ -115,6 +115,16 @@ impl ChatClient {
         }
     }
 
+    /// Как этот API называет изображение в транскрипте (подстановка `{image_part}`).
+    #[must_use]
+    pub fn image_part(&self) -> &'static str {
+        match self.api {
+            Api::OpenAi => "an image_url part",
+            Api::Responses => "an input_image part",
+            Api::Anthropic => "an image block",
+        }
+    }
+
     /// Предел токенов ответа: запрос сводки не должен занимать всё окно.
     #[must_use]
     pub fn with_max_tokens(mut self, tokens: u32) -> Self {

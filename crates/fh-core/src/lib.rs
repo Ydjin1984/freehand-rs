@@ -3,18 +3,22 @@
 //! W1: один инструмент `shell`, один провайдер (`openai-chat`), запись
 //! транскрипта в файл прогона. Сессии и undo — W2.
 
+mod commands;
 mod compaction;
 mod context;
 mod events;
+mod hooks;
 mod message;
 pub mod progress;
 
+pub use commands::{available as command_list, expand as expand_command, Command, CommandKind};
 pub use compaction::{
     settings as compaction_settings, threshold as compaction_threshold,
     validate as compaction_validate, Checkpoint as CompactionCheckpoint,
     Settings as CompactionSettings,
 };
 pub use context::{context_block, skill_list};
+pub use hooks::{configured as configured_hooks, run_event as run_hook, Attached as HookSet};
 pub use message::{ContentPart, Message, Role, SessionMeta, ToolCall};
 
 /// Версия ядра.
@@ -134,8 +138,15 @@ impl std::fmt::Debug for UsageSink {
     }
 }
 
+/// Хук перед командой: `Some(причина)` блокирует вызов.
+pub type PreBashHook = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+/// Хук после команды: (команда, код выхода, секунды).
+pub type PostBashHook = Arc<dyn Fn(&str, i32, f64) + Send + Sync>;
+/// Хук после хода: номер хода.
+pub type PostTurnHook = Arc<dyn Fn(u32) + Send + Sync>;
+
 /// Настройки прогона.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AgentConfig {
     /// Максимум ходов.
     pub max_turns: u32,
@@ -173,6 +184,12 @@ pub struct AgentConfig {
     pub progress_updates: bool,
     /// Очередь сообщений внутри прогона.
     pub steering: Option<Steering>,
+    /// Хук перед командой: `Some(причина)` блокирует вызов (hooks.py, pre_bash).
+    pub pre_bash: Option<PreBashHook>,
+    /// Хук после команды: (команда, код выхода, секунды).
+    pub post_bash: Option<PostBashHook>,
+    /// Хук после хода: номер хода (hooks.py, post_turn).
+    pub post_turn: Option<PostTurnHook>,
 }
 
 impl Default for AgentConfig {
@@ -196,6 +213,9 @@ impl Default for AgentConfig {
             max_cost_usd: None,
             progress_updates: false,
             steering: None,
+            pre_bash: None,
+            post_bash: None,
+            post_turn: None,
         }
     }
 }
@@ -691,7 +711,7 @@ pub async fn run_task_with(
     } else {
         cfg.system_prompt.clone()
     };
-    let system_message = json!({ "role": "system", "content": system_prompt.replace("{transcript_path}", &cfg.transcript_path.display().to_string()).replace("{image_part}", "(image)") });
+    let system_message = json!({ "role": "system", "content": system_prompt.replace("{transcript_path}", &cfg.transcript_path.display().to_string()).replace("{image_part}", client.image_part()) });
     let system_text = system_message
         .get("content")
         .and_then(Value::as_str)
@@ -999,13 +1019,6 @@ no final answer was received";
                 &mut cached_tokens,
                 &mut cost_usd,
             );
-            summary_usage.apply(
-                cfg,
-                &mut input_tokens,
-                &mut output_tokens,
-                &mut cached_tokens,
-                &mut cost_usd,
-            );
             append_status(
                 &mut messages,
                 cfg,
@@ -1017,6 +1030,9 @@ no final answer was received";
                 cfg.pricing.as_ref().map(|_| cost_usd),
                 started,
             );
+            if let Some(hook) = &cfg.post_turn {
+                hook(turn);
+            }
             save_transcript(&cfg.transcript_path, &messages)?;
             finish_snapshot(snapshots.as_ref(), checkpoint.as_ref());
             emit(on_event, &mut seq, Event::TurnFinished { turn_id: turn });
@@ -1092,6 +1108,33 @@ no final answer was received";
                 let _ = std::fs::create_dir_all(dir);
                 dir.join(format!("t{turn:03}_c{k}.txt"))
             });
+            // Хук человека до запуска: ненулевой выход блокирует команду.
+            if let Some(hook) = &cfg.pre_bash {
+                if let Some(reason) = hook(&command) {
+                    messages.push(json!({
+                        "role": "tool",
+                        "tool_call_id": call_id,
+                        "content": reason
+                    }));
+                    emit(
+                        on_event,
+                        &mut seq,
+                        Event::ToolFinished {
+                            turn_id: turn,
+                            call_id,
+                            outcome: "denied".into(),
+                            reason: Some("hook".into()),
+                            exit_code: None,
+                            duration_ms: 0,
+                            stdout_bytes: 0,
+                            stderr_bytes: 0,
+                            truncated: false,
+                            stderr_preview: String::new(),
+                        },
+                    );
+                    continue;
+                }
+            }
             let result = executor
                 .run(
                     &command,
@@ -1101,6 +1144,14 @@ no final answer was received";
                 .await;
             if let Some(sink) = on_output {
                 sink(&call_id, &result.stdout, &result.stderr);
+            }
+            // Наблюдательный хук после команды: ход он не ломает.
+            if let Some(hook) = &cfg.post_bash {
+                hook(
+                    &command,
+                    result.outcome.exit_code().unwrap_or(-1),
+                    result.duration.as_secs_f64(),
+                );
             }
 
             // Отмена: результат модели не показываем, открытые вызовы закрываем
@@ -1192,6 +1243,9 @@ no final answer was received";
             cfg.pricing.as_ref().map(|_| cost_usd),
             started,
         );
+        if let Some(hook) = &cfg.post_turn {
+            hook(turn);
+        }
         transcript_state = save_transcript(&cfg.transcript_path, &messages)?;
         finish_snapshot(snapshots.as_ref(), checkpoint.as_ref());
         emit(on_event, &mut seq, Event::TurnFinished { turn_id: turn });

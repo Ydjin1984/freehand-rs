@@ -1,6 +1,6 @@
 # Паритет с оригиналом Freehand
 
-Аудит на 2026-12-08, обновлён 2026-12-09. База: `upstream/`, Freehand 0.1.3, commit `67dfee3a8c7e3b4bb0359d8b9a77fc909db0c3e9` (2026-12-07).
+Аудит на 2026-12-08, обновлён 2026-12-09. База: `upstream/`, Freehand **0.1.5**, commit `50ffa8842478ff61982d1b2b543fe8486412566c` (2026-12-09). Порт — 1.4.0.
 Метод: разбор `src/freehand/`, `docs/usage.md`, `docs/config.md`, `pyproject.toml` и запуск `freehand --help`; наш порт — по коду, `fh --help`, тестам и живым прогонам.
 
 Детальные построчные аудиты по подсистемам (со ссылками `путь:строка` с обеих сторон):
@@ -10,6 +10,21 @@
 | [audit/runtime.md](audit/runtime.md) | агентный цикл, tool_specs, повторы, транскрипт, статусы |
 | [audit/context.md](audit/context.md) | `<environment>`, `context_block`, skills, `prompt.md`, hooks |
 | [audit/mcp.md](audit/mcp.md) | MCP (stdio/HTTP), ACP, профили подключений |
+
+## Закрыто в 1.4.0 (ядро агента)
+
+| Область | Оригинал | Порт |
+|---|---|---|
+| Промпт | `prompt.md`, включая `{image_part}` для картинок | `prompt.md`, формат по API провайдера |
+| Инструмент | схема, описание, ошибки аргументов, результат, `out/` | совпадает (оболочка — `shell`/pwsh) |
+| Статусная строка хода | turn/context/tokens/cost/elapsed | совпадает |
+| Повторы, пустой ответ, отменa, NO_RESULT | как в оригинале | совпадает |
+| Сжатие контекста | `compaction.py` | совпадает, включая архив и события |
+| Steering и прогресс | очередь сообщений, напоминания | совпадает |
+| Пользовательские команды | `usercommands.py` | `commands.rs`: `/init`, `/review`, файлы, скиллы, `$ARGUMENTS` |
+| Хуки | `hooks.py`: 4 события, блокировка `pre_bash` | `hooks.rs`: то же, из `config.json` |
+| CLI | `-c`, `--fork`, `--effort`, `-p -` | добавлены |
+| MCP | HTTP/stdio, persistent, add/remove | есть |
 
 ## Короткий ответ
 

@@ -284,7 +284,7 @@ fn model_invocation(value: Option<&String>) -> bool {
 }
 
 /// `key: value` между первыми `---`: кавычки, продолжение отступом, `>` и `|`.
-fn front_matter(text: &str) -> std::collections::BTreeMap<String, String> {
+pub(crate) fn front_matter(text: &str) -> std::collections::BTreeMap<String, String> {
     let mut out = std::collections::BTreeMap::new();
     let mut lines = text.lines();
     if lines.next().map(str::trim) != Some("---") {
