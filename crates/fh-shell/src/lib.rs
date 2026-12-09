@@ -426,7 +426,10 @@ fn decode_output(bytes: &[u8]) -> String {
     #[cfg(windows)]
     {
         let mut best: Option<(usize, String)> = None;
-        for codepage in [win::oem_codepage(), 866, win::ansi_codepage(), 1251] {
+        // Сначала русские кодировки: интерфейс русский, а на англоязычной Windows
+        // OEM-страница (437) декодирует CP866-байты без единого «плохого» символа
+        // и при равном счёте перебила бы верный вариант.
+        for codepage in [866, 1251, win::oem_codepage(), win::ansi_codepage()] {
             if let Some(text) = win::decode_codepage(bytes, codepage) {
                 let penalty = bad_chars(&text);
                 if best.as_ref().is_none_or(|(worst, _)| penalty < *worst) {
