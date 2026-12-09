@@ -326,6 +326,27 @@ fn prog() -> &'static str {
 }
 
 pub fn main() {
+    // PowerShell закрывает канал на `| Select-Object -First N`: println! на Windows
+    // паникует с EPIPE. Это не ошибка программы, поэтому такую панику гасим.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if !info.to_string().contains("failed printing to stdout") {
+            default_hook(info);
+        }
+    }));
+    if let Err(payload) = std::panic::catch_unwind(run) {
+        let text = payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| payload.downcast_ref::<&str>().map(|text| text.to_string()))
+            .unwrap_or_default();
+        if !text.contains("failed printing to stdout") {
+            std::process::exit(101);
+        }
+    }
+}
+
+fn run() {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(_) => {
