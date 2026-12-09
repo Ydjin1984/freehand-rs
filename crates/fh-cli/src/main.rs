@@ -1345,6 +1345,38 @@ fn models_cmd(lang: Lang, sync: bool) -> i32 {
 }
 
 fn mcp_list(lang: Lang) -> i32 {
+    // Читаем тот же файл, куда пишет mcp add: Workspace в этом каталоге
+    // файл не видел, и список расходился с записью.
+    let servers: serde_json::Map<String, Value> = std::fs::read_to_string(mcp_config_path())
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|value| value.get("mcpServers").cloned())
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    if servers.is_empty() {
+        println!("{}", tr(lang, "mcp.empty"));
+        return 0;
+    }
+    for (name, server) in servers {
+        let url = server
+            .get("url")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        match server.get("description").and_then(Value::as_str) {
+            Some(description) if !description.is_empty() => {
+                println!(
+                    "{name}  {url}
+  {description}"
+                )
+            }
+            _ => println!("{name}  {url}"),
+        }
+    }
+    0
+}
+
+#[allow(dead_code)]
+fn mcp_list_workspace(lang: Lang) -> i32 {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let workspace = Workspace::discover(&cwd);
     if workspace.mcp.is_empty() {
