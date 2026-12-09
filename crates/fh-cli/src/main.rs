@@ -640,6 +640,9 @@ fn parse_mcp_body(text: &str, id: Option<u64>) -> Result<Value, String> {
         .ok_or_else(|| "MCP: пустой ответ".to_string())
 }
 
+/// Таймаут stdio-сервера: молчащий сервер не должен вешать команду.
+const MCP_STDIO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// Версия протокола MCP, объявляемая серверу (как в оригинале).
 const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 
@@ -764,6 +767,28 @@ fn mcp_stdio_request(server: &McpServer, method: &str, params: Value) -> Result<
         .take()
         .ok_or_else(|| "MCP: stdout".to_string())?;
     let mut reader = BufReader::new(stdout).lines();
+    // Сторожевой таймер: молчащий сервер не должен вешать команду навсегда.
+    let timed_out = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let pid = child.id();
+    {
+        let timed_out = std::sync::Arc::clone(&timed_out);
+        let done = std::sync::Arc::clone(&done);
+        std::thread::spawn(move || {
+            for _ in 0..MCP_STDIO_TIMEOUT.as_secs() {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                if done.load(std::sync::atomic::Ordering::Relaxed) {
+                    return;
+                }
+            }
+            if !done.load(std::sync::atomic::Ordering::Relaxed) {
+                timed_out.store(true, std::sync::atomic::Ordering::Relaxed);
+                let _ = std::process::Command::new("taskkill")
+                    .args(["/F", "/T", "/PID", &pid.to_string()])
+                    .output();
+            }
+        });
+    }
     let mut stderr = child.stderr.take();
 
     let send = |stdin: &mut std::process::ChildStdin, value: &Value| -> Result<(), String> {
@@ -814,6 +839,7 @@ fn mcp_stdio_request(server: &McpServer, method: &str, params: Value) -> Result<
         &json!({ "jsonrpc": "2.0", "id": 2, "method": method, "params": params }),
     )?;
     let value = read_id(&mut reader, 2);
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
     let _ = child.kill();
     let _ = child.wait();
     // Диагностика сервера: последние 40 строк stderr прикладываем к ошибке.
@@ -826,6 +852,10 @@ fn mcp_stdio_request(server: &McpServer, method: &str, params: Value) -> Result<
     });
     match value {
         Ok(value) => Ok(value),
+        Err(_) if timed_out.load(std::sync::atomic::Ordering::Relaxed) => Err(format!(
+            "MCP {method}: сервер не ответил за {} с",
+            MCP_STDIO_TIMEOUT.as_secs()
+        )),
         Err(err) if said.trim().is_empty() => Err(err),
         Err(err) => Err(format!("{err}; it said: {}", said.trim())),
     }
