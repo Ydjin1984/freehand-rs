@@ -858,6 +858,12 @@ where
     }
 }
 
+/// Пауза перед повтором после обрыва потока: `0.2·2^n` секунд.
+#[must_use]
+pub fn retry_pause(attempt: u32) -> std::time::Duration {
+    RETRY_BASE * 2u32.pow(attempt.min(16))
+}
+
 fn retry_delay(
     attempt: u32,
     retry_after: Option<&reqwest::header::HeaderValue>,

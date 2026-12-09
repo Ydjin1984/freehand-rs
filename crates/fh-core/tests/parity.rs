@@ -667,3 +667,45 @@ async fn max_cost_stops_the_run_and_the_status_line_shows_the_cost() {
     );
     let _ = std::fs::remove_file(&transcript);
 }
+
+#[tokio::test]
+async fn a_broken_stream_is_retried_before_anything_was_emitted() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    // Первый поток ломается на нечитаемом чанке, второй — нормальный ответ.
+    let broken = "data: {не json}\n\ndata: [DONE]\n\n".to_string();
+    let server = tokio::spawn(serve(listener, vec![broken, sse_text()]));
+
+    let client = ChatClient::new(format!("http://{addr}/v1"), "test-model", None);
+    let executor = FakeExecutor {
+        stdout: String::new(),
+    };
+    let transcript = std::env::temp_dir().join(format!("fh-stream-{}.json", std::process::id()));
+    let cfg = AgentConfig {
+        max_turns: 5,
+        transcript_path: transcript.clone(),
+        ..AgentConfig::default()
+    };
+    let mut events: Vec<SeqEvent> = Vec::new();
+    let mut collect = |event: &SeqEvent| events.push(event.clone());
+
+    let text = run_task(
+        &client,
+        &executor,
+        &cfg,
+        "скажи",
+        CancellationToken::new(),
+        &mut collect,
+    )
+    .await
+    .expect("повтор после обрыва потока");
+    server.abort();
+    assert_eq!(text, "готово");
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event.event, Event::Error { .. })),
+        "обрыв не должен доходить до пользователя"
+    );
+    let _ = std::fs::remove_file(transcript);
+}

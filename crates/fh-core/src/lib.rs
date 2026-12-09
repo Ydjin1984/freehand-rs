@@ -314,6 +314,9 @@ const TOOL_OUTPUT_MAX_CHARS: usize = 40_000;
 /// Чем закрывается вызов, прерванный человеком (текст оригинала).
 const INTERRUPTED_RESULT: &str = "[interrupted by the user before this finished]";
 
+/// Сколько раз повторяется запрос после обрыва потока (оригинал: `stream_max_retries`).
+const STREAM_MAX_RETRIES: u32 = 5;
+
 /// Разобрать аргументы вызова так же строго, как оригинал.
 ///
 /// Возвращает команду и действующий таймаут; текст ошибки уходит модели как
@@ -548,84 +551,13 @@ pub async fn run_task_with(
             }
         }
 
-        let mut rx = match client.stream(&messages, std::slice::from_ref(&tool)).await {
-            Ok(rx) => rx,
-            Err(err) => {
-                if !overflow_compacted
-                    && recall_after_overflow(
-                        client,
-                        cfg,
-                        &mut messages,
-                        &tool,
-                        &err,
-                        &mut compaction_baseline,
-                        &request_key,
-                        on_event,
-                        &mut seq,
-                    )
-                    .await
-                {
-                    overflow_compacted = true;
-                    finish_snapshot(snapshots.as_ref(), checkpoint.as_ref());
-                    continue 'turns;
-                }
-                finish_snapshot(snapshots.as_ref(), checkpoint.as_ref());
-                let reason = stop_reason(cfg, last_context, err);
-                emit_stop(on_event, &mut seq, &reason);
-                return Err(reason);
-            }
-        };
-
         let mut text = String::new();
         let mut calls: BTreeMap<usize, PendingCall> = BTreeMap::new();
+        let mut stream_attempt = 0u32;
 
-        while let Some(item) = rx.recv().await {
-            match item {
-                Ok(Delta::Text(delta)) => {
-                    text.push_str(&delta);
-                    emit(
-                        on_event,
-                        &mut seq,
-                        Event::Text {
-                            turn_id: turn,
-                            delta,
-                        },
-                    );
-                }
-                Ok(Delta::ToolCall {
-                    index,
-                    id,
-                    name,
-                    args,
-                }) => {
-                    let entry = calls.entry(index).or_default();
-                    if let Some(id) = id {
-                        entry.id = id;
-                    }
-                    if let Some(name) = name {
-                        entry.name.push_str(&name);
-                    }
-                    if let Some(args) = args {
-                        entry.args.push_str(&args);
-                    }
-                }
-                Ok(Delta::Finish(_)) => {}
-                Ok(Delta::Usage {
-                    input_tokens: request_input,
-                    output_tokens: request_output,
-                    cached_tokens: request_cached,
-                }) => {
-                    input_tokens = input_tokens.saturating_add(request_input);
-                    output_tokens = output_tokens.saturating_add(request_output);
-                    cached_tokens = cached_tokens.saturating_add(request_cached);
-                    last_context = request_input;
-                    if let Some(pricing) = &cfg.pricing {
-                        cost_usd += pricing.cost(request_input, request_output, request_cached);
-                    }
-                    if let Some(sink) = &cfg.usage_sink {
-                        sink.report(request_input, request_output, request_cached);
-                    }
-                }
+        'stream: loop {
+            let mut rx = match client.stream(&messages, std::slice::from_ref(&tool)).await {
+                Ok(rx) => rx,
                 Err(err) => {
                     if !overflow_compacted
                         && recall_after_overflow(
@@ -650,7 +582,93 @@ pub async fn run_task_with(
                     emit_stop(on_event, &mut seq, &reason);
                     return Err(reason);
                 }
+            };
+
+            while let Some(item) = rx.recv().await {
+                match item {
+                    Ok(Delta::Text(delta)) => {
+                        text.push_str(&delta);
+                        emit(
+                            on_event,
+                            &mut seq,
+                            Event::Text {
+                                turn_id: turn,
+                                delta,
+                            },
+                        );
+                    }
+                    Ok(Delta::ToolCall {
+                        index,
+                        id,
+                        name,
+                        args,
+                    }) => {
+                        let entry = calls.entry(index).or_default();
+                        if let Some(id) = id {
+                            entry.id = id;
+                        }
+                        if let Some(name) = name {
+                            entry.name.push_str(&name);
+                        }
+                        if let Some(args) = args {
+                            entry.args.push_str(&args);
+                        }
+                    }
+                    Ok(Delta::Finish(_)) => {}
+                    Ok(Delta::Usage {
+                        input_tokens: request_input,
+                        output_tokens: request_output,
+                        cached_tokens: request_cached,
+                    }) => {
+                        input_tokens = input_tokens.saturating_add(request_input);
+                        output_tokens = output_tokens.saturating_add(request_output);
+                        cached_tokens = cached_tokens.saturating_add(request_cached);
+                        last_context = request_input;
+                        if let Some(pricing) = &cfg.pricing {
+                            cost_usd += pricing.cost(request_input, request_output, request_cached);
+                        }
+                        if let Some(sink) = &cfg.usage_sink {
+                            sink.report(request_input, request_output, request_cached);
+                        }
+                    }
+                    Err(err) => {
+                        // Оборванный поток повторяем, пока модель не выдала ни текста,
+                        // ни вызова (второй слой повторов оригинала).
+                        if text.is_empty()
+                            && calls.is_empty()
+                            && stream_attempt < STREAM_MAX_RETRIES
+                            && !compaction::overflow(&err)
+                        {
+                            stream_attempt = stream_attempt.saturating_add(1);
+                            tokio::time::sleep(fh_providers::retry_pause(stream_attempt)).await;
+                            continue 'stream;
+                        }
+                        if !overflow_compacted
+                            && recall_after_overflow(
+                                client,
+                                cfg,
+                                &mut messages,
+                                &tool,
+                                &err,
+                                &mut compaction_baseline,
+                                &request_key,
+                                on_event,
+                                &mut seq,
+                            )
+                            .await
+                        {
+                            overflow_compacted = true;
+                            finish_snapshot(snapshots.as_ref(), checkpoint.as_ref());
+                            continue 'turns;
+                        }
+                        finish_snapshot(snapshots.as_ref(), checkpoint.as_ref());
+                        let reason = stop_reason(cfg, last_context, err);
+                        emit_stop(on_event, &mut seq, &reason);
+                        return Err(reason);
+                    }
+                }
             }
+            break;
         }
 
         // Отметка о фактическом расходе: следующий расчёт контекста не
