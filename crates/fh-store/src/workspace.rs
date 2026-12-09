@@ -87,6 +87,9 @@ struct ModelsFile {
 struct DefaultFile {
     #[serde(default, rename = "defaultModel")]
     default_model: Option<DefaultModel>,
+    /// Резервные модели на случай, когда основной провайдер недоступен.
+    #[serde(default)]
+    fallback: Vec<String>,
 }
 
 /// Выбранная по умолчанию модель.
@@ -157,6 +160,8 @@ pub struct Workspace {
     pub providers: BTreeMap<String, ProviderConfig>,
     /// Модель по умолчанию.
     pub default: Option<DefaultModel>,
+    /// Резервные модели (`provider/model` или имя модели) на случай 5xx и сетевых сбоев.
+    pub fallback: Vec<String>,
     /// Настройки.
     pub settings: Settings,
     /// MCP-серверы.
@@ -212,10 +217,12 @@ impl Workspace {
     /// Загрузить файлы из корня проекта. Отсутствующие файлы — пустые значения.
     pub fn load(root: &Path) -> Self {
         let models: ModelsFile = read_json(&root.join("models.json")).unwrap_or_default();
-        let default = read_json::<DefaultFile>(&root.join("default-model.json"))
-            .ok()
-            .and_then(|file| file.default_model)
+        let default_file = read_json::<DefaultFile>(&root.join("default-model.json")).ok();
+        let default = default_file
+            .as_ref()
+            .and_then(|file| file.default_model.clone())
             .or_else(|| read_lenient_default(&root.join("model-config.json")));
+        let fallback = default_file.map(|file| file.fallback).unwrap_or_default();
         let settings: Settings = read_json(&root.join("settings.json")).unwrap_or_default();
         let mut mcp = read_mcp(&root.join("mcp.json"));
         // Серверы из домашнего конфига (mcp_servers), как в оригинале;
@@ -228,9 +235,32 @@ impl Workspace {
         Self {
             providers: models.providers,
             default,
+            fallback,
             settings,
             mcp,
         }
+    }
+
+    /// Резервные модели по порядку: `provider/model` или полное имя модели.
+    #[must_use]
+    pub fn fallbacks(&self) -> Vec<Resolved> {
+        let mut out: Vec<Resolved> = Vec::new();
+        for entry in &self.fallback {
+            let entry = entry.trim();
+            if entry.is_empty() {
+                continue;
+            }
+            let model = match entry.split_once('/') {
+                Some((provider, rest)) if self.providers.contains_key(provider) => rest,
+                _ => entry,
+            };
+            if let Some(resolved) = self.resolve(Some(model), None, None) {
+                if !out.iter().any(|known| known.model == resolved.model) {
+                    out.push(resolved);
+                }
+            }
+        }
+        out
     }
 
     /// Разрешённые модели с учётом settings.enabledModels.
@@ -534,6 +564,28 @@ mod tests {
         let workspace = Workspace::load(&dir);
         assert_eq!(workspace.mcp.len(), 1);
         assert_eq!(workspace.mcp[0].name, "context7");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fallback_models_are_resolved_in_order() {
+        let dir = temp("fallback");
+        std::fs::write(
+            dir.join("models.json"),
+            r#"{"providers":{"a":{"baseUrl":"http://a/v1","api":"openai-completions","apiKey":"k","models":[{"id":"first"}]},"b":{"baseUrl":"http://b/v1","api":"openai-completions","apiKey":"k","models":[{"id":"second"}]}}}"#,
+        )
+        .expect("models");
+        std::fs::write(
+            dir.join("default-model.json"),
+            r#"{"defaultModel":{"provider":"a","model":"first"},"fallback":["b/second","first"]}"#,
+        )
+        .expect("default");
+        let workspace = Workspace::load(&dir);
+        let fallbacks = workspace.fallbacks();
+        assert_eq!(fallbacks.len(), 2);
+        assert_eq!(fallbacks[0].model, "second");
+        assert_eq!(fallbacks[0].base_url, "http://b/v1");
+        assert_eq!(fallbacks[1].model, "first");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

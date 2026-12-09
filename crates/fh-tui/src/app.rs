@@ -116,6 +116,11 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
         .into_iter()
         .map(|(_, _, model)| model.id.clone())
         .collect();
+    app.fallback = workspace
+        .fallbacks()
+        .into_iter()
+        .map(|resolved| resolved.model)
+        .collect();
     let skills = fh_core::skill_list(
         &cwd,
         &fh_store::home(),
@@ -325,8 +330,26 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
                                     app.turn_cached,
                                 );
                             }
+                            let failure = result.as_ref().err().map(|error| error.to_string());
                             app.finish(result);
-                            if ok {
+                            // Провайдер недоступен — пробуем резервную модель из default-model.json.
+                            if let Some(error) = failure {
+                                if let Some(fallback) =
+                                    fallback_choice(&error, &app.model, &app.fallback)
+                                {
+                                    if let Some(prompt) = app.last_prompt.clone() {
+                                        app.model = fallback.clone();
+                                        app.fallback.retain(|known| known != &fallback);
+                                        app.note = Some(format!(
+                                            "Провайдер недоступен, переключаюсь на {fallback}"
+                                        ));
+                                        cancel = start_turn(&mut app, &options, &tx, &prompt);
+                                        continue;
+                                    }
+                                }
+                                app.clear_queue();
+                                cancel = None;
+                            } else if ok {
                                 if let Some(prompt) = app.pop_queued() {
                                     cancel = start_turn(&mut app, &options, &tx, &prompt);
                                 } else {
@@ -1276,6 +1299,19 @@ fn download_update() -> Result<(String, PathBuf), String> {
     Ok((version, dir))
 }
 
+/// Резервная модель, если провайдер недоступен и резерв отличается от текущей.
+fn fallback_choice(error: &str, model: &str, fallbacks: &[String]) -> Option<String> {
+    let provider_failure =
+        error.contains("провайдер") || error.contains("HTTP 5") || error.contains("сеть");
+    if !provider_failure {
+        return None;
+    }
+    fallbacks
+        .iter()
+        .find(|fallback| *fallback != model)
+        .cloned()
+}
+
 fn start_update(app: &mut App, tx: &mpsc::UnboundedSender<UiEvent>) {
     app.update = Some(UpdateState {
         running: true,
@@ -2070,6 +2106,7 @@ fn start_turn(
     tx: &mpsc::UnboundedSender<UiEvent>,
     prompt: &str,
 ) -> Option<CancellationToken> {
+    app.last_prompt = Some(prompt.to_string());
     let session = app.session.as_ref().unwrap_or(&options.session);
     let messages = match session.load_messages() {
         Ok(messages) => messages,
@@ -2409,6 +2446,20 @@ mod tests {
         assert_eq!(app.find.as_ref().expect("поиск").matches, vec![0]);
         handle_key(&mut app, key(KeyCode::Esc, KeyModifiers::NONE));
         assert!(app.find.is_none());
+    }
+
+    #[test]
+    fn fallback_is_used_only_for_provider_failures() {
+        let list = vec!["deepseek-flash".to_string(), "munito/model".to_string()];
+        assert_eq!(
+            fallback_choice("провайдер: HTTP 503", "kiborg", &list).as_deref(),
+            Some("deepseek-flash")
+        );
+        assert_eq!(
+            fallback_choice("провайдер: HTTP 503", "deepseek-flash", &list).as_deref(),
+            Some("munito/model")
+        );
+        assert_eq!(fallback_choice("ошибка JSON", "kiborg", &list), None);
     }
 
     #[test]

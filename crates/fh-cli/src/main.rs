@@ -20,7 +20,7 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
-#[derive(Parser, Debug)]
+#[derive(Parser, Debug, Clone)]
 #[command(
     name = "fh",
     disable_help_flag = true,
@@ -124,7 +124,7 @@ struct Cli {
     command: Option<Cmd>,
 }
 
-#[derive(Subcommand, Debug)]
+#[derive(Subcommand, Debug, Clone)]
 enum Cmd {
     /// Проверить окружение: оболочки, каталог данных, кодировку
     Doctor,
@@ -210,7 +210,7 @@ enum Cmd {
     },
 }
 
-#[derive(Subcommand, Debug)]
+#[derive(Subcommand, Debug, Clone)]
 enum McpCmd {
     /// Список серверов из mcp.json
     List,
@@ -269,7 +269,7 @@ enum McpCmd {
     },
 }
 
-#[derive(Subcommand, Debug)]
+#[derive(Subcommand, Debug, Clone)]
 enum SessionsCmd {
     /// Список сессий
     List {
@@ -2186,7 +2186,23 @@ async fn run_task_async(cli: &Cli, lang: Lang, task: &str) -> i32 {
             code
         }
         Err(fh_core::AgentError::Provider(err)) => {
-            eprintln!("Ошибка провайдера: {err}");
+            if !json {
+                eprintln!("Ошибка провайдера: {err}");
+            }
+            // Резервная модель из default-model.json: одна повторная попытка на другой модели.
+            let fallback = workspace
+                .fallbacks()
+                .into_iter()
+                .map(|resolved| resolved.model)
+                .find(|model| Some(model.as_str()) != cli.model.as_deref());
+            if let Some(model) = fallback {
+                if !json {
+                    eprintln!("Провайдер недоступен, переключаюсь на {model}");
+                }
+                let mut retry = cli.clone();
+                retry.model = Some(model);
+                return Box::pin(run_task_async(&retry, lang, task)).await;
+            }
             4
         }
         Err(err) => {
@@ -2833,6 +2849,14 @@ fn status_command(lang: Lang, cli: &Cli) {
         println!("context: {:?}", resolved.context_window);
     } else {
         println!("model: not configured");
+    }
+    let fallbacks: Vec<String> = workspace
+        .fallbacks()
+        .into_iter()
+        .map(|resolved| resolved.model)
+        .collect();
+    if !fallbacks.is_empty() {
+        println!("fallback: {}", fallbacks.join(", "));
     }
     let _ = lang;
 }

@@ -61,6 +61,22 @@
 
 События для внешнего NDJSON: `compaction_started`, `compaction`, `compaction_failed`; в TUI и CLI видно строку «Контекст сжат: N → M токенов».
 
+## Резервная модель
+
+Если провайдер отвечает 5xx или сеть недоступна, можно переключиться на другую модель из списка:
+
+```json
+{
+  "defaultModel": { "provider": "deepseek-anthropic", "model": "deepseek-flash" },
+  "fallback": [
+    "deepseek-anthropic/deepseek-flash",
+    "deepseek-abliterated/munito/deepseek-v4.1-flash-1017-abliterated"
+  ]
+}
+```
+
+Берётся первая модель списка, отличная от текущей; задача повторяется один раз. В TUI и CLI появится строка «Провайдер недоступен, переключаюсь на …». `free status` показывает `fallback:`.
+
 ## Приоритет
 
 1. Флаги CLI: `--model`, `--api-base`, `--api-key-env`.

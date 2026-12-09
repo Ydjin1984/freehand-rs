@@ -485,6 +485,10 @@ pub struct App {
     pub turn_started: Option<Instant>,
     /// Обновление из GitHub: идёт, готово или ошибка.
     pub update: Option<UpdateState>,
+    /// Резервные модели на случай недоступности провайдера.
+    pub fallback: Vec<String>,
+    /// Последняя отправленная задача: её повторяют на резервной модели.
+    pub last_prompt: Option<String>,
     /// Захват мыши включён.
     pub mouse: bool,
     /// Каталог текущей сессии.
@@ -577,6 +581,8 @@ impl App {
             tokens_per_sec: None,
             turn_started: None,
             update: None,
+            fallback: Vec::new(),
+            last_prompt: None,
             mouse: true,
             session_dir: PathBuf::new(),
             session: None,
