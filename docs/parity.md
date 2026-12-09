@@ -14,7 +14,7 @@
 ## Короткий ответ
 
 Полного паритета нет. Из 13 крупных групп ни одна не закрыта полностью: 10 частично, 3 не начаты.
-По объёму: оригинал — ~19,4 тыс. строк Python + ~12,6 тыс. JavaScript, 147 тестовых файлов и 1315 тестовых функций; порт — ~16,1 тыс. строк Rust и 147 тестов.
+По объёму: оригинал — ~19,4 тыс. строк Python + ~12,6 тыс. JavaScript, 148 тестовых файлов и 1315 тестовых функций; порт — ~16,1 тыс. строк Rust и 148 тестов.
 
 Главное, чего не хватает для поведения «как оригинал»:
 
@@ -50,7 +50,13 @@
 | Результат | слитый stdout+stderr, `truncate_middle(40000)`, хвост `[exit N, X.Xs]` или `[killed after Ns timeout]` | то же (слияние — конкатенация потоков: порядок между ними не гарантирован) |
 | Пустой ответ модели | 3 попытки с паузой 200 мс, затем статус `error` «no final answer was received» | то же |
 
-Ещё расходится: файл `out/tNNN_cK.txt` с полным выводом и ссылкой в маркере усечения, отмена (результат не должен попадать модели), `max_turns`/`context_full` как статусы с кодом 0.
+Ещё расходится: файл `out/tNNN_cK.txt` с полным выводом и ссылкой в маркере усечения, отмена (результат не должен попадать модели).
+
+## Статусы прогона
+
+Остановка условием — не ошибка: `AgentError::Stopped` с `RunStatus` (`stopped_max_turns`, `context_full`, `stopped_max_cost`, `stopped_usage_limit`, `stopped_refusal`) и событием `stopped` в NDJSON. Код выхода headless — 0 у всех, кроме `stopped_usage_limit` (1), как `return 1 if status in ("error", "stopped_usage_limit") else 0` в оригинале. `max_turns` по умолчанию 1000.
+
+Осталось: `max_cost_usd`, `stopped_refusal` (разбор отказа классификатора), `progress_updates`.
 
 ## Важное ограничение
 
@@ -129,7 +135,7 @@
 | Сессии, атомарная запись, resume, undo, импорт Python-сессии | W2, §13, 8 тестов store |
 | TUI: лента веток, две линии, шкала, снимки 80/120/160, ru/en, ASCII | W3, 48 тестов TUI |
 | Поиск `Ctrl-R`/`Ctrl-F`, переходы, редактор, очередь, кэш | W3, живые прогоны |
-| `usage`, шкала, `--context-window`, `/model`, запись токенов | W4-срез, 147 тестов |
+| `usage`, шкала, `--context-window`, `/model`, запись токенов | W4-срез, 148 тестов |
 | Anthropic Messages: текст, инструменты, изображения | живой `deepseek-flash`: `Say OK` → `OK`, shell tool → `Get-Location` |
 | `<context>`: environment, AGENTS/CLAUDE, skills, `<mcp_servers>`, `/trust` | юнит-тесты `context.rs`, живой прогон с mock: `has_context=True`, `has_project=True` |
 | `[harness]` статусная строка после хода | тест parity: `[harness] turn 1`, `turn 2` |

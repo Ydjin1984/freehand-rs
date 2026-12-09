@@ -7,7 +7,7 @@
 use std::pin::Pin;
 use std::time::Duration;
 
-use fh_core::{run_task, AgentConfig, Event, SeqEvent, ToolExecutor};
+use fh_core::{run_task, AgentConfig, AgentError, Event, SeqEvent, ToolExecutor};
 use fh_providers::ChatClient;
 use fh_shell::{Outcome, RunResult};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -128,6 +128,7 @@ async fn chronology_and_transcript_are_deterministic() {
             Event::CompactionStarted { .. } => "compaction_started",
             Event::Compaction { .. } => "compaction",
             Event::CompactionFailed { .. } => "compaction_failed",
+            Event::Stopped { .. } => "stopped",
         })
         .collect();
 
@@ -390,6 +391,53 @@ async fn three_empty_replies_end_the_run_with_an_error() {
     assert!(
         error.to_string().contains("no final answer was received"),
         "текст ошибки как в оригинале: {error}"
+    );
+    let _ = std::fs::remove_file(transcript);
+}
+
+#[tokio::test]
+async fn max_turns_is_a_status_not_an_error() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(serve(listener, vec![sse_tool_call()]));
+
+    let client = ChatClient::new(format!("http://{addr}/v1"), "test-model", None);
+    let executor = FakeExecutor {
+        stdout: "hi\n".into(),
+    };
+    let transcript = std::env::temp_dir().join(format!("fh-maxturns-{}.json", std::process::id()));
+    let cfg = AgentConfig {
+        max_turns: 1,
+        transcript_path: transcript.clone(),
+        ..AgentConfig::default()
+    };
+    let mut events: Vec<SeqEvent> = Vec::new();
+    let mut collect = |event: &SeqEvent| events.push(event.clone());
+
+    let error = run_task(
+        &client,
+        &executor,
+        &cfg,
+        "работай",
+        CancellationToken::new(),
+        &mut collect,
+    )
+    .await
+    .expect_err("предел ходов — остановка, а не ответ");
+    server.abort();
+    match error {
+        AgentError::Stopped { status, summary } => {
+            assert_eq!(status.as_str(), "stopped_max_turns");
+            assert_eq!(status.exit_code(), 0, "остановка по пределу ходов — код 0");
+            assert!(summary.contains("max_turns=1 reached"), "{summary}");
+        }
+        other => panic!("ожидалась остановка, получено: {other}"),
+    }
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(&event.event, Event::Stopped { status, .. } if status == "stopped_max_turns")),
+        "событие stopped в NDJSON"
     );
     let _ = std::fs::remove_file(transcript);
 }

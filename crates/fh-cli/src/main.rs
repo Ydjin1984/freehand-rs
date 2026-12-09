@@ -69,7 +69,7 @@ struct Cli {
     api_key_env: Option<String>,
 
     /// Максимум ходов
-    #[arg(long = "max-turns", default_value_t = 100)]
+    #[arg(long = "max-turns", default_value_t = 1000)]
     max_turns: u32,
 
     /// Окно контекста модели в токенах (для шкалы TUI)
@@ -1541,6 +1541,17 @@ async fn run_task_async(cli: &Cli, lang: Lang, task: &str) -> i32 {
                 }
             }
             0
+        }
+        Err(fh_core::AgentError::Stopped { status, summary }) => {
+            let code = status.exit_code();
+            if !json {
+                if code == 0 {
+                    println!("{summary}");
+                } else {
+                    eprintln!("{summary}");
+                }
+            }
+            code
         }
         Err(fh_core::AgentError::Provider(err)) => {
             eprintln!("Ошибка провайдера: {err}");

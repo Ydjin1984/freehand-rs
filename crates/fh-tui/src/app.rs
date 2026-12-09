@@ -2031,7 +2031,13 @@ fn start_turn(
             Some(&sink),
         )
         .await;
-        let _ = tx.send(UiEvent::Done(result.map_err(|err| err.to_string())));
+        let outcome = match result {
+            Ok(text) => Ok(text),
+            // Остановка условием — не ошибка: показываем как завершение с пояснением.
+            Err(fh_core::AgentError::Stopped { summary, .. }) => Ok(summary),
+            Err(err) => Err(err.to_string()),
+        };
+        let _ = tx.send(UiEvent::Done(outcome));
     });
     Some(cancel)
 }

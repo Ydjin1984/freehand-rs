@@ -721,6 +721,15 @@ impl App {
             Event::CompactionFailed { error } => {
                 self.note = Some(tr(self.lang, "compact.failed").replace("{error}", error));
             }
+            Event::Stopped { status, summary } => {
+                if let Some(branch) = self.active_branch_mut() {
+                    mark_assistant_done(branch);
+                    branch.done = true;
+                    branch.revision = branch.revision.wrapping_add(1);
+                }
+                self.note = Some(format!("{status}: {summary}"));
+                self.running = false;
+            }
         }
     }
 

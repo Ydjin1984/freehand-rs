@@ -95,6 +95,13 @@ pub enum Event {
         /// Сообщение.
         message: String,
     },
+    /// Прогон остановлен условием, а не ошибкой.
+    Stopped {
+        /// Статус: `stopped_max_turns`, `context_full`, `stopped_max_cost`, `stopped_usage_limit`.
+        status: String,
+        /// Что показать человеку.
+        summary: String,
+    },
 }
 
 /// Событие с порядковым номером для внешнего NDJSON.

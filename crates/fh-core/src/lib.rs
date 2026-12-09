@@ -49,6 +49,52 @@ pub enum AgentError {
     /// Транскрипт не удалось прочитать или записать.
     #[error("транскрипт: {0}")]
     Transcript(String),
+    /// Прогон остановлен условием, а не ошибкой: код выхода 0.
+    #[error("{summary}")]
+    Stopped {
+        /// Причина остановки.
+        status: RunStatus,
+        /// Что показать человеку.
+        summary: String,
+    },
+}
+
+/// Чем закончился прогон без ошибки.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunStatus {
+    /// Достигнут `max_turns`.
+    MaxTurns,
+    /// Контекст не помещается в окно модели.
+    ContextFull,
+    /// Достигнут `max_cost_usd`.
+    MaxCost,
+    /// Исчерпан лимит подписки.
+    UsageLimit,
+    /// Модель отказалась отвечать.
+    Refusal,
+}
+
+impl RunStatus {
+    /// Строка статуса как в оригинале.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::MaxTurns => "stopped_max_turns",
+            Self::ContextFull => "context_full",
+            Self::MaxCost => "stopped_max_cost",
+            Self::UsageLimit => "stopped_usage_limit",
+            Self::Refusal => "stopped_refusal",
+        }
+    }
+
+    /// Код выхода headless-прогона: 1 только у лимита подписки.
+    #[must_use]
+    pub fn exit_code(self) -> i32 {
+        match self {
+            Self::UsageLimit => 1,
+            _ => 0,
+        }
+    }
 }
 
 /// Изображение, приложенное к сообщению.
@@ -232,6 +278,25 @@ fn truncate_preview(text: &str, limit: usize) -> String {
         out.push('…');
     }
     out
+}
+
+/// Переполнение контекста — статус `context_full`, иначе ошибка провайдера.
+fn stop_reason(cfg: &AgentConfig, last_context: u64, err: ProviderError) -> AgentError {
+    if compaction::overflow(&err) {
+        let window = match cfg.context_window {
+            Some(window) => format!(" of {}", thousands(window)),
+            None => String::new(),
+        };
+        return AgentError::Stopped {
+            status: RunStatus::ContextFull,
+            summary: format!(
+                "the context no longer fits the model's window{window} tokens \
+(last request: {} tokens before this turn)",
+                thousands(last_context)
+            ),
+        };
+    }
+    AgentError::Provider(err)
 }
 
 /// Предел вывода инструмента, который видит модель (как `tool_output_max_chars`).
@@ -479,15 +544,10 @@ pub async fn run_task_with(
                     finish_snapshot(snapshots.as_ref(), checkpoint.as_ref());
                     continue 'turns;
                 }
-                emit(
-                    on_event,
-                    &mut seq,
-                    Event::Error {
-                        message: err.to_string(),
-                    },
-                );
                 finish_snapshot(snapshots.as_ref(), checkpoint.as_ref());
-                return Err(AgentError::Provider(err));
+                let reason = stop_reason(cfg, last_context, err);
+                emit_stop(on_event, &mut seq, &reason);
+                return Err(reason);
             }
         };
 
@@ -557,15 +617,10 @@ pub async fn run_task_with(
                         finish_snapshot(snapshots.as_ref(), checkpoint.as_ref());
                         continue 'turns;
                     }
-                    emit(
-                        on_event,
-                        &mut seq,
-                        Event::Error {
-                            message: err.to_string(),
-                        },
-                    );
                     finish_snapshot(snapshots.as_ref(), checkpoint.as_ref());
-                    return Err(AgentError::Provider(err));
+                    let reason = stop_reason(cfg, last_context, err);
+                    emit_stop(on_event, &mut seq, &reason);
+                    return Err(reason);
                 }
             }
         }
@@ -751,14 +806,33 @@ no final answer was received";
         }
     }
 
-    emit(
-        on_event,
-        &mut seq,
-        Event::Error {
-            message: format!("достигнут максимум ходов: {}", cfg.max_turns),
-        },
-    );
-    Err(AgentError::Stream("max_turns".into()))
+    let stopped = AgentError::Stopped {
+        status: RunStatus::MaxTurns,
+        summary: format!("max_turns={} reached", cfg.max_turns),
+    };
+    emit_stop(on_event, &mut seq, &stopped);
+    Err(stopped)
+}
+
+/// Событие остановки: статус для остановки условием, ошибка для настоящей ошибки.
+fn emit_stop(on_event: &mut (dyn FnMut(&SeqEvent) + Send), seq: &mut u64, error: &AgentError) {
+    match error {
+        AgentError::Stopped { status, summary } => emit(
+            on_event,
+            seq,
+            Event::Stopped {
+                status: status.as_str().to_string(),
+                summary: summary.clone(),
+            },
+        ),
+        other => emit(
+            on_event,
+            seq,
+            Event::Error {
+                message: other.to_string(),
+            },
+        ),
+    }
 }
 
 /// Сжать контекст, если включено и есть что сворачивать.

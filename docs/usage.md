@@ -223,7 +223,8 @@ fh sessions import <id> --from "$env:USERPROFILE\.freehand"
 
 | Код | Значение |
 |---|---|
-| 0 | успех |
+| 0 | успех, а также остановка условием (`stopped_max_turns`, `context_full`) |
+| 1 | исчерпан лимит подписки (`stopped_usage_limit`) |
 | 2 | аргументы, сессия или окружение |
 | 3 | конфликт undo |
 | 4 | ошибка провайдера |
