@@ -6,7 +6,7 @@ use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use base64::Engine;
@@ -302,12 +302,35 @@ enum SessionsCmd {
     },
 }
 
-fn main() {
+/// Имя, которым запустили программу: `free` из установщика или `fh` из репозитория.
+///
+/// Оба бинаря собираются из этого файла, поэтому имя берётся из argv[0], а не из
+/// константы: справка и версия должны называть ту команду, которую набрал человек.
+fn prog() -> &'static str {
+    static NAME: OnceLock<&'static str> = OnceLock::new();
+    NAME.get_or_init(|| {
+        let stem = std::env::args_os()
+            .next()
+            .map(PathBuf::from)
+            .and_then(|path| {
+                path.file_stem()
+                    .map(|stem| stem.to_string_lossy().to_ascii_lowercase())
+            })
+            .unwrap_or_default();
+        if stem == "free" {
+            "free"
+        } else {
+            "fh"
+        }
+    })
+}
+
+pub fn main() {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(_) => {
             eprintln!("Ошибка в аргументах командной строки.");
-            eprintln!("Справка: fh --help");
+            eprintln!("Справка: {} --help", prog());
             std::process::exit(2);
         }
     };
@@ -319,7 +342,7 @@ fn main() {
         .unwrap_or_else(Lang::from_env);
 
     if cli.version {
-        println!("fh {}", fh_core::VERSION);
+        println!("{} {}", prog(), fh_core::VERSION);
         return;
     }
     if cli.help {
@@ -409,12 +432,23 @@ fn main() {
 fn print_help(lang: Lang) {
     match lang {
         Lang::Ru => {
-            println!("fh {} — {}", fh_core::VERSION, tr(lang, "app.about"));
+            println!(
+                "{} {} — {}",
+                prog(),
+                fh_core::VERSION,
+                tr(lang, "app.about")
+            );
             println!();
             println!("Использование:");
-            println!("  fh [--lang ru|en] <команда>");
-            println!("  fh                                 открыть интерфейс (в терминале)");
-            println!("  fh -p \"задача\" [--json] [--model M] [--api-base URL]");
+            println!("  {} [--lang ru|en] <команда>", prog());
+            println!(
+                "  {}                                 открыть интерфейс (в терминале)",
+                prog()
+            );
+            println!(
+                "  {} -p \"задача\" [--json] [--model M] [--api-base URL]",
+                prog()
+            );
             println!();
             println!("Команды:");
             println!("  doctor   Проверить окружение: оболочки, каталог данных, кодировку");
@@ -473,12 +507,23 @@ fn print_help(lang: Lang) {
             println!("  -V, --version    Показать версию");
         }
         Lang::En => {
-            println!("fh {} — {}", fh_core::VERSION, tr(lang, "app.about"));
+            println!(
+                "{} {} — {}",
+                prog(),
+                fh_core::VERSION,
+                tr(lang, "app.about")
+            );
             println!();
             println!("Usage:");
-            println!("  fh [--lang ru|en] <command>");
-            println!("  fh                                 open the interface (in a terminal)");
-            println!("  fh -p \"task\" [--json] [--model M] [--api-base URL]");
+            println!("  {} [--lang ru|en] <command>", prog());
+            println!(
+                "  {}                                 open the interface (in a terminal)",
+                prog()
+            );
+            println!(
+                "  {} -p \"task\" [--json] [--model M] [--api-base URL]",
+                prog()
+            );
             println!();
             println!("Commands:");
             println!("  doctor   Check the environment: shells, data directory, encoding");
@@ -1578,7 +1623,12 @@ fn yes_no(lang: Lang, ok: bool) -> &'static str {
 }
 
 fn doctor(lang: Lang) {
-    println!("fh {} — {}", fh_core::VERSION, tr(lang, "doctor.title"));
+    println!(
+        "{} {} — {}",
+        prog(),
+        fh_core::VERSION,
+        tr(lang, "doctor.title")
+    );
     println!();
 
     let pwsh = which("pwsh");
@@ -2632,7 +2682,7 @@ fn status_command(lang: Lang, cli: &Cli) {
     } else {
         "ask"
     };
-    println!("fh {}", env!("CARGO_PKG_VERSION"));
+    println!("{} {}", prog(), env!("CARGO_PKG_VERSION"));
     println!("cwd: {}", cwd.display());
     println!("trust: {trust}");
     println!("mcp: {} servers", workspace.mcp.len());

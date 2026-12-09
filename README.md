@@ -12,9 +12,9 @@
 **Макет TUI:** [docs/tui-reference.md](docs/tui-reference.md) — единственный эталон интерфейса терминала (W3).
 **Правила для агентов:** [AGENTS.md](AGENTS.md).
 
-## Статус 1.1.0
+## Статус 1.2.0
 
-Windows-порт Freehand 0.1.3 без Python, WSL и Git Bash. В 1.1.0 — выбор модели с уровнем мышления, числа контекста в шкале, приём перетащенных файлов, статус вызова с раскрытием по клику, рендер Markdown-таблиц и сохранение последнего состояния TUI.
+Windows-порт Freehand 0.1.3 без Python, WSL и Git Bash. В 1.2.0 программа ставится одной командой с GitHub и вызывается как `free`; в 1.1.0 — выбор модели с уровнем мышления, числа контекста в шкале, приём перетащенных файлов, статус вызова с раскрытием по клику, рендер Markdown-таблиц и сохранение последнего состояния TUI.
 
 | Область | Что есть |
 |---|---|
@@ -26,7 +26,7 @@ Windows-порт Freehand 0.1.3 без Python, WSL и Git Bash. В 1.1.0 — в�
 
 Паритет: 10 групп частично, 3 не начаты (ACP, web/desktop/workbench, export/stats/gc/trace частично). Подробности — [docs/parity.md](docs/parity.md). Известные ограничения — [CHANGELOG.md](CHANGELOG.md).
 
-Релизный ZIP: `dist/fh-1.1.0-x86_64-pc-windows-msvc.zip` (`scripts/package.ps1`).
+Релизный архив: `dist\free-windows-x86_64.zip` (`scripts/package.ps1`), он же публикуется в [Releases](https://github.com/Ydjin1984/freehand-rs/releases) вместе с SHA256.
 
 ```mermaid
 flowchart LR
@@ -47,6 +47,33 @@ flowchart LR
 | W4–W5 | Chat/Anthropic/Responses, MCP HTTP+stdio | частично (нет Responses WS, Copilot, ACP) |
 | W6–W9 | web, workbench, desktop, установщик | не начато |
 
+## Установка (Windows, одна команда)
+
+PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/Ydjin1984/freehand-rs/main/scripts/install.ps1 | iex
+```
+
+Скрипт скачивает последний релиз, кладёт `free.exe` и `fh.exe` в `%LOCALAPPDATA%\FreeHand\bin` и добавляет каталог в пользовательский `PATH`. Дальше — из любого каталога:
+
+```powershell
+free              # интерфейс
+free --version
+free doctor
+free -p "задача" --model <модель> --api-base https://<host>/v1
+```
+
+Параметры установки (запуск файлом): `-Version v1.2.0`, `-InstallDir D:\bin`, `-FromBuild` (поставить уже собранный `target\release`), `-NoPath`, `-Force`. При запуске через `iex` те же значения задаются переменными `FREE_VERSION`, `FREE_INSTALL_DIR`, `FREE_REPO`.
+
+```mermaid
+flowchart LR
+  A["GitHub Release\nfree-windows-x86_64.zip"] --> B["install.ps1"]
+  B --> C["%LOCALAPPDATA%\\FreeHand\\bin"]
+  C --> D["PATH пользователя"]
+  D --> E["free"]
+```
+
 ## Требования
 
 | Что | Зачем | Обязательно |
@@ -62,11 +89,15 @@ flowchart LR
 
 ```powershell
 cargo build --release
-.\target\release\fh.exe --version
-.\target\release\fh.exe doctor
+.\target\release\free.exe --version
+.\target\release\free.exe doctor
 ```
 
-Бинарь: `target\release\fh.exe`. Если `fh.exe` не в `PATH`, запускайте его из корня репозитория как `.\target\release\fh.exe` или добавьте `target\release` в `PATH`.
+Бинари: `target\release\free.exe` (основное имя) и `target\release\fh.exe` — тот же код под прежним именем. Справка и версия называют ту команду, которой их запустили. Локальная установка в `PATH` без GitHub:
+
+```powershell
+.\scripts\install.ps1 -FromBuild
+```
 
 ## Использование
 

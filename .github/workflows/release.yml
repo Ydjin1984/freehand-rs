@@ -1,0 +1,69 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Windows x64 — free.exe и релиз
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Форматирование
+        run: cargo fmt --all --check
+
+      - name: Линтер
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Тесты
+        run: cargo test --workspace
+
+      - name: Release-сборка
+        run: cargo build --workspace --release
+
+      - name: Собрать архив
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"$' | Select-Object -First 1).Matches.Groups[1].Value
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          Copy-Item target\release\free.exe dist\
+          Copy-Item target\release\fh.exe dist\
+          Copy-Item README.md, LICENSE, NOTICE -Destination dist\
+          $zip = "dist\free-windows-x86_64.zip"
+          Compress-Archive -Path dist\free.exe, dist\fh.exe, dist\README.md, dist\LICENSE, dist\NOTICE -DestinationPath $zip -Force
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  free-windows-x86_64.zip" | Out-File -FilePath "$zip.sha256" -Encoding ascii -NoNewline
+          Write-Host "Архив: $zip ($version), SHA256 $hash"
+
+      - name: Проверить установщик из архива
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'freecheck'
+          Expand-Archive -Path dist\free-windows-x86_64.zip -DestinationPath $dir -Force
+          $out = & (Join-Path $dir 'free.exe') --version
+          Write-Host $out
+          if ($out -notmatch '^free \d+\.\d+\.\d+') { throw "free.exe не отвечает ожидаемой версией: $out" }
+
+      - name: Опубликовать релиз
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/free-windows-x86_64.zip
+            dist/free-windows-x86_64.zip.sha256
+          generate_release_notes: true
+          fail_on_unmatched_files: true

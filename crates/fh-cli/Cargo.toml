@@ -6,11 +6,16 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Командная строка freehand-rs (бинарь fh)"
+description = "Командная строка freehand-rs (бинари free и fh)"
 
 [[bin]]
 name = "fh"
 path = "src/main.rs"
+
+# Тот же код под коротким именем: после установки программа вызывается как `free`.
+[[bin]]
+name = "free"
+path = "src/free.rs"
 
 [dev-dependencies]
 fh-store = { path = "../fh-store" }

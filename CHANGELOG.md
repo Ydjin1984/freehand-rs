@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.2.0 — 2026-12-09
+
+Команда `free` и установка одной строкой с GitHub.
+
+### Что вошло
+
+| Область | Итог |
+|---|---|
+| Команда | второй бинарь `free` из того же кода; справка, версия и `doctor` называют имя, которым программу запустили (`free` или `fh`) |
+| Установка | `scripts/install.ps1`: скачивает релизный архив, ставит `free.exe` и `fh.exe` в `%LOCALAPPDATA%\FreeHand\bin`, дописывает каталог в пользовательский `PATH`; параметры `-Version`, `-InstallDir`, `-FromBuild`, `-NoPath`, `-Force` |
+| Установка одной строкой | `irm https://raw.githubusercontent.com/Ydjin1984/freehand-rs/main/scripts/install.ps1 \| iex` |
+| Релиз | workflow `.github/workflows/release.yml` на тег `v*`: сборка, тесты, архив `free-windows-x86_64.zip`, SHA256 и публикация в Releases |
+| Упаковка | `scripts/package.ps1` кладёт оба бинаря и пишет контрольную сумму рядом с архивом |
+
+### Проверки
+
+- `cargo build --release`, `cargo test --workspace`, `cargo fmt --all --check`.
+- Установка из локальной сборки и запуск `free` из каталога вне репозитория.
+
 ## 1.1.0 — 2026-12-09
 
 Меню модели, числа контекста, перетаскивание файлов, статус вызова, таблицы.
