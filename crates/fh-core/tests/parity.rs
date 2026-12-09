@@ -791,3 +791,52 @@ async fn an_edited_transcript_is_adopted_with_the_current_turn_appended() {
     );
     let _ = std::fs::remove_file(&transcript);
 }
+
+#[tokio::test]
+async fn a_classifier_refusal_ends_the_turn_and_keeps_nothing() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let chunk = serde_json::json!({
+        "choices": [{
+            "delta": { "content": "нельзя" },
+            "finish_reason": "content_filter"
+        }]
+    });
+    let body = format!("data: {chunk}\n\ndata: [DONE]\n\n");
+    let server = tokio::spawn(serve(listener, vec![body]));
+
+    let client = ChatClient::new(format!("http://{addr}/v1"), "test-model", None);
+    let executor = FakeExecutor {
+        stdout: String::new(),
+    };
+    let transcript = std::env::temp_dir().join(format!("fh-refusal-{}.json", std::process::id()));
+    let cfg = AgentConfig {
+        max_turns: 3,
+        transcript_path: transcript.clone(),
+        ..AgentConfig::default()
+    };
+    let mut collect = |_event: &SeqEvent| {};
+
+    let error = run_task(
+        &client,
+        &executor,
+        &cfg,
+        "скажи",
+        CancellationToken::new(),
+        &mut collect,
+    )
+    .await
+    .expect_err("отказ классификатора — остановка");
+    server.abort();
+    match error {
+        AgentError::Stopped { status, summary } => {
+            assert_eq!(status.as_str(), "stopped_refusal");
+            assert_eq!(status.exit_code(), 0);
+            assert!(summary.contains("safety classifier"), "{summary}");
+        }
+        other => panic!("ожидался stopped_refusal: {other}"),
+    }
+    let raw = std::fs::read_to_string(&transcript).expect("транскрипт");
+    assert!(!raw.contains("нельзя"), "ответ отказа не сохранён: {raw}");
+    let _ = std::fs::remove_file(&transcript);
+}

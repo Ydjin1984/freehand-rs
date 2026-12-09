@@ -716,6 +716,7 @@ before they returned; each got an error result. Re-run them if still needed."
         let mut text = String::new();
         let mut calls: BTreeMap<usize, PendingCall> = BTreeMap::new();
         let mut stream_attempt = 0u32;
+        let mut finish_reason = String::new();
 
         'stream: loop {
             let mut rx = match client.stream(&messages, std::slice::from_ref(&tool)).await {
@@ -776,7 +777,15 @@ before they returned; each got an error result. Re-run them if still needed."
                             entry.args.push_str(&args);
                         }
                     }
-                    Ok(Delta::Finish(_)) => {}
+                    // Причина приходит из чанка, а следом [DONE] присылает
+                    // «stop»: содержательную причину не перетираем.
+                    Ok(Delta::Finish(reason)) => {
+                        if finish_reason.is_empty()
+                            || matches!(finish_reason.as_str(), "stop" | "eof")
+                        {
+                            finish_reason = reason;
+                        }
+                    }
                     Ok(Delta::Usage {
                         input_tokens: request_input,
                         output_tokens: request_output,
@@ -831,6 +840,20 @@ before they returned; each got an error result. Re-run them if still needed."
                 }
             }
             break;
+        }
+
+        // Классификатор безопасности остановил ход: ничего из ответа не
+        // сохраняется и не исполняется (оригинал: handle_refusal).
+        if finish_reason == "content_filter" {
+            let stopped = AgentError::Stopped {
+                status: RunStatus::Refusal,
+                summary: "the model's safety classifier declined this turn; nothing from that response was \
+kept or run"
+                    .to_string(),
+            };
+            emit_stop(on_event, &mut seq, &stopped);
+            finish_snapshot(snapshots.as_ref(), checkpoint.as_ref());
+            return Err(stopped);
         }
 
         // Отметка о фактическом расходе: следующий расчёт контекста не
