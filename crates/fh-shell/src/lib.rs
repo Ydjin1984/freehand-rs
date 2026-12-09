@@ -202,8 +202,15 @@ pub async fn run(command: &str, cfg: &ShellConfig, cancel: CancellationToken) ->
     }
 
     let mut cmd = Command::new(&cfg.program);
+    // Просим pwsh писать в UTF-8: иначе кириллица приходит в кодировке консоли.
+    #[cfg(windows)]
+    let script = format!(
+        "$OutputEncoding=[Text.Encoding]::UTF8; try{{[Console]::OutputEncoding=[Text.Encoding]::UTF8}}catch{{}}; {command}"
+    );
+    #[cfg(not(windows))]
+    let script = command.to_string();
     cmd.args(&cfg.args)
-        .arg(command)
+        .arg(script)
         .current_dir(&cfg.cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -393,22 +400,89 @@ where
         bytes.extend("\n…\n".as_bytes());
     }
     bytes.extend(tail.iter().copied());
-    (
-        String::from_utf8_lossy(&bytes).into_owned(),
-        total,
-        truncated,
-    )
+    (decode_output(&bytes), total, truncated)
+}
+
+/// Сколько «плохих» символов в тексте (замена кодировки, управляющие, псевдографика).
+fn bad_chars(text: &str) -> usize {
+    text.chars()
+        .filter(|ch| {
+            let code = *ch as u32;
+            *ch == '\u{FFFD}'
+                || (code < 0x20 && !matches!(*ch, '\n' | '\r' | '\t'))
+                || (0x2500..=0x259F).contains(&code)
+        })
+        .count()
+}
+
+/// Декодировать вывод процесса: UTF-8, иначе OEM/ANSI-кодировка консоли.
+///
+/// PowerShell и дочерние программы на Windows пишут в кодировке консоли
+/// (обычно CP866), поэтому сырой `from_utf8_lossy` даёт «крокозябры».
+fn decode_output(bytes: &[u8]) -> String {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_string();
+    }
+    #[cfg(windows)]
+    {
+        let mut best: Option<(usize, String)> = None;
+        for codepage in [win::oem_codepage(), 866, win::ansi_codepage(), 1251] {
+            if let Some(text) = win::decode_codepage(bytes, codepage) {
+                let penalty = bad_chars(&text);
+                if best.as_ref().is_none_or(|(worst, _)| penalty < *worst) {
+                    best = Some((penalty, text));
+                }
+            }
+        }
+        if let Some((_, text)) = best {
+            return text;
+        }
+    }
+    String::from_utf8_lossy(bytes).into_owned()
 }
 
 #[cfg(windows)]
 mod win {
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Globalization::{
+        GetACP, GetOEMCP, MultiByteToWideChar, MB_ERR_INVALID_CHARS,
+    };
     use windows::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
         SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
         JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     };
     use windows::Win32::System::Threading::{OpenProcess, PROCESS_ALL_ACCESS};
+
+    /// Кодовая страница консоли (OEM).
+    pub fn oem_codepage() -> u32 {
+        unsafe { GetOEMCP() }
+    }
+
+    /// Системная кодовая страница (ANSI).
+    pub fn ansi_codepage() -> u32 {
+        unsafe { GetACP() }
+    }
+
+    /// Декодировать байты в указанной кодовой странице.
+    pub fn decode_codepage(bytes: &[u8], codepage: u32) -> Option<String> {
+        if bytes.is_empty() {
+            return Some(String::new());
+        }
+        let size = unsafe { MultiByteToWideChar(codepage, MB_ERR_INVALID_CHARS, bytes, None) };
+        if size <= 0 {
+            return None;
+        }
+        let mut buffer = vec![0u16; size as usize];
+        let written = unsafe {
+            MultiByteToWideChar(codepage, MB_ERR_INVALID_CHARS, bytes, Some(&mut buffer))
+        };
+        if written <= 0 {
+            return None;
+        }
+        buffer.truncate(written as usize);
+        String::from_utf16(&buffer).ok()
+    }
 
     #[link(name = "ntdll")]
     extern "system" {
@@ -523,6 +597,47 @@ mod tests {
         let r = run("Write-Output hi", &c, CancellationToken::new()).await;
         assert_eq!(r.outcome, Outcome::Denied("no_shell".into()));
         assert!(r.stdout.is_empty());
+    }
+
+    #[test]
+    fn utf8_output_passes_through() {
+        assert_eq!(decode_output("Привет, мир".as_bytes()), "Привет, мир");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn oem_output_is_decoded() {
+        // «Привет» в CP866.
+        let bytes = [0x8F, 0xE0, 0xA8, 0xA2, 0xA5, 0xE2];
+        assert_eq!(decode_output(&bytes), "Привет");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ansi_output_is_decoded() {
+        // «Привет» в CP1251.
+        let bytes = [0xCF, 0xF0, 0xE8, 0xE2, 0xE5, 0xF2];
+        assert_eq!(decode_output(&bytes), "Привет");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn cyrillic_output_survives_console_codepage() {
+        let mut c = cfg();
+        c.args = default_args();
+        // Команда сама переключает вывод на CP866, как это делает pwsh в консоли.
+        let r = run(
+            "[Console]::OutputEncoding=[Text.Encoding]::GetEncoding(866); Write-Output 'Привет, мир'",
+            &c,
+            CancellationToken::new(),
+        )
+        .await;
+        assert_eq!(r.outcome.kind(), "exited");
+        assert!(
+            r.stdout.contains("Привет, мир"),
+            "ожидали читаемый текст, получили: {:?}",
+            r.stdout
+        );
     }
 
     #[tokio::test]
