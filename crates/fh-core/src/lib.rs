@@ -1153,6 +1153,11 @@ async fn compact_context(
     else {
         return false;
     };
+    // Отпечаток транскрипта до сводки: правку, сделанную во время запроса,
+    // сводка не должна затирать.
+    let transcript_before = std::fs::read(&cfg.transcript_path)
+        .ok()
+        .map(|raw| sha256_hex(&raw));
 
     emit(
         on_event,
@@ -1247,6 +1252,24 @@ async fn compact_context(
             },
         );
         return false;
+    }
+
+    // Правка транскрипта во время сводки важнее: сводка старой версии
+    // затирала бы её (оригинал: transcript_sha).
+    if let Some(written) = &transcript_before {
+        let current = std::fs::read(&cfg.transcript_path)
+            .ok()
+            .map(|raw| sha256_hex(&raw));
+        if current.as_ref() != Some(written) {
+            emit(
+                on_event,
+                seq,
+                Event::CompactionFailed {
+                    error: "the transcript changed while summarizing; kept the edit".to_string(),
+                },
+            );
+            return false;
+        }
     }
 
     let old_items = messages.len() - 1;
