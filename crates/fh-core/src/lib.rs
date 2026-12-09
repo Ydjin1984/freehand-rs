@@ -1589,3 +1589,22 @@ mod repair_tests {
         assert_eq!(messages[2]["tool_call_id"], "c1");
     }
 }
+
+#[cfg(test)]
+mod prompt_tests {
+    use super::*;
+
+    #[test]
+    fn the_interactive_note_matches_the_original_verbatim() {
+        assert_eq!(
+            INTERACTIVE_NOTE,
+            "\nThis is an interactive session with a person. A reply without a tool call ends your turn and is \
+shown to them; their next message continues the session.\n"
+        );
+        assert!(INTERACTIVE_NOTE.starts_with('\n') && INTERACTIVE_NOTE.ends_with('\n'));
+        assert!(
+            SYSTEM_PROMPT.contains("Tool: shell"),
+            "промпт называет фактическую оболочку"
+        );
+    }
+}
