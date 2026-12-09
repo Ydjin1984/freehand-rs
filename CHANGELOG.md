@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.2.1 — 2026-12-09
+
+Настройки для запуска из любого каталога и честный `doctor`.
+
+### Что вошло
+
+| Область | Итог |
+|---|---|
+| Конфиги | если в дереве проекта нет `models.json`/`default-model.json`, берутся домашние `~/.freehand-rs/models.json` и `default-model.json` — `free` работает из любого каталога |
+| doctor | проверка UTF-8 запускает `chcp` через `cmd`: `chcp` — это `chcp.com`, и прямой запуск по имени всегда давал «нет» |
+
+### Проверки
+
+- `cargo test --workspace`, `cargo fmt --all --check`, `cargo clippy -D warnings`.
+- Живой запрос через DeepSeek из `C:\Users\lex66` и из каталога проекта.
+
 ## 1.2.0 — 2026-12-09
 
 Команда `free` и установка одной строкой с GitHub.

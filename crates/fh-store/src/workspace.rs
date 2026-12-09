@@ -183,8 +183,16 @@ pub struct Resolved {
 }
 
 impl Workspace {
-    /// Найти корень с конфигами вверх по дереву и загрузить его.
+    /// Найти корень с конфигами вверх по дереву; иначе — домашний каталог данных.
+    ///
+    /// Домашний путь нужен, чтобы `free` запускался из любого каталога, а не
+    /// только из папки проекта: настройки лежат в `~/.freehand-rs`.
     pub fn discover(start: &Path) -> Self {
+        Self::discover_with_home(start, &crate::home())
+    }
+
+    /// То же, но домашний каталог задан явно — так проверяется запасной путь.
+    pub fn discover_with_home(start: &Path, home: &Path) -> Self {
         let mut current = start.to_path_buf();
         loop {
             if current.join("models.json").is_file() || current.join("default-model.json").is_file()
@@ -194,6 +202,9 @@ impl Workspace {
             if !current.pop() {
                 break;
             }
+        }
+        if home.join("models.json").is_file() || home.join("default-model.json").is_file() {
+            return Self::load(home);
         }
         Self::load(start)
     }
@@ -524,6 +535,24 @@ mod tests {
         assert_eq!(workspace.mcp.len(), 1);
         assert_eq!(workspace.mcp[0].name, "context7");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn falls_back_to_home_configs() {
+        let home = temp("discover-home");
+        std::fs::write(
+            home.join("default-model.json"),
+            r#"{"defaultModel":{"provider":"p","model":"home"}}"#,
+        )
+        .expect("default");
+        let work = temp("discover-work");
+        let workspace = Workspace::discover_with_home(&work, &home);
+        assert_eq!(
+            workspace.default.and_then(|d| d.model).as_deref(),
+            Some("home")
+        );
+        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&work);
     }
 
     #[test]

@@ -8,11 +8,11 @@
 **Карта проекта:** [PROJECT_MAP.md](PROJECT_MAP.md) — с чего начинать любую задачу.
 **План порта:** [PLAN.md](PLAN.md) — контракты, волны, сроки, критерии готовности.
 **Паритет с оригиналом:** [docs/parity.md](docs/parity.md) — что уже совпадает, что частично и что ещё не начато (аудит 0.1.3).
-**Конфигурация:** [docs/config.md](docs/config.md) — `models.json`, `default-model.json`, `settings.json`, `mcp.json` в корне проекта; шаблоны — в [config/](config/).
+**Конфигурация:** [docs/config.md](docs/config.md) — `models.json`, `default-model.json`, `settings.json`, `mcp.json` в корне проекта; если их нет — домашние `%USERPROFILE%\.freehand-rs\models.json` и `default-model.json`. Шаблоны — в [config/](config/).
 **Макет TUI:** [docs/tui-reference.md](docs/tui-reference.md) — единственный эталон интерфейса терминала (W3).
 **Правила для агентов:** [AGENTS.md](AGENTS.md).
 
-## Статус 1.2.0
+## Статус 1.2.1
 
 Windows-порт Freehand 0.1.3 без Python, WSL и Git Bash. В 1.2.0 программа ставится одной командой с GitHub и вызывается как `free`; в 1.1.0 — выбор модели с уровнем мышления, числа контекста в шкале, приём перетащенных файлов, статус вызова с раскрытием по клику, рендер Markdown-таблиц и сохранение последнего состояния TUI.
 

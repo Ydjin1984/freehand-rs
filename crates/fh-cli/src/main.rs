@@ -1629,7 +1629,9 @@ fn console_utf8() -> bool {
     if !cfg!(windows) {
         return true;
     }
-    match Command::new("chcp").output() {
+    // `chcp` — это chcp.com, а CreateProcess ищет только .exe; поэтому через cmd.
+    let shell = std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".to_string());
+    match Command::new(shell).args(["/c", "chcp"]).output() {
         Ok(out) => String::from_utf8_lossy(&out.stdout).contains("65001"),
         Err(_) => false,
     }
