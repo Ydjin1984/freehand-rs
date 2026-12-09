@@ -709,3 +709,85 @@ async fn a_broken_stream_is_retried_before_anything_was_emitted() {
     );
     let _ = std::fs::remove_file(transcript);
 }
+
+struct EditingExecutor {
+    path: std::path::PathBuf,
+}
+
+impl ToolExecutor for EditingExecutor {
+    fn run<'a>(
+        &'a self,
+        _command: &'a str,
+        _timeout: Option<Duration>,
+        _cancel: CancellationToken,
+    ) -> Pin<Box<dyn std::future::Future<Output = RunResult> + Send + 'a>> {
+        let path = self.path.clone();
+        Box::pin(async move {
+            let items = serde_json::json!({
+                "items": [
+                    { "role": "user", "content": "правка человека" },
+                    { "role": "assistant", "content": "ок" }
+                ]
+            });
+            std::fs::write(&path, serde_json::to_string(&items).expect("json")).expect("правка");
+            RunResult {
+                outcome: Outcome::Exited { code: Some(0) },
+                stdout: "hi\n".into(),
+                stderr: String::new(),
+                truncated: false,
+                stdout_bytes: 3,
+                stderr_bytes: 0,
+                duration: Duration::from_millis(2),
+                timeout: Duration::from_secs(120),
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn an_edited_transcript_is_adopted_with_the_current_turn_appended() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(serve(listener, vec![sse_tool_call(), sse_text()]));
+
+    let client = ChatClient::new(format!("http://{addr}/v1"), "test-model", None);
+    let transcript = std::env::temp_dir().join(format!("fh-edit-{}.json", std::process::id()));
+    let _ = std::fs::remove_file(&transcript);
+    let executor = EditingExecutor {
+        path: transcript.clone(),
+    };
+    let cfg = AgentConfig {
+        max_turns: 3,
+        transcript_path: transcript.clone(),
+        ..AgentConfig::default()
+    };
+    let mut collect = |_event: &SeqEvent| {};
+
+    run_task(
+        &client,
+        &executor,
+        &cfg,
+        "работай",
+        CancellationToken::new(),
+        &mut collect,
+    )
+    .await
+    .expect("прогон");
+    server.abort();
+
+    let raw = std::fs::read_to_string(&transcript).expect("транскрипт");
+    assert!(raw.contains("правка человека"), "правка сохранена: {raw}");
+    assert!(
+        raw.contains("loaded your edited transcript.json (3 -> 2 items; the 1 items of the current turn were appended after them)"),
+        "нота о правке как в оригинале: {raw}"
+    );
+    let messages: Vec<serde_json::Value> = serde_json::from_str(&raw).expect("json");
+    assert_eq!(messages[0]["role"], "system", "системный промпт не потерян");
+    assert!(
+        messages
+            .iter()
+            .any(|message| message["role"] == "tool" && message["content"] == "hi\n[exit 0, 0.0s]"),
+        "результат текущего хода дописан после правки"
+    );
+    let _ = std::fs::remove_file(&transcript);
+}

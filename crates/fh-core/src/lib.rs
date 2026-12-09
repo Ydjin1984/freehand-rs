@@ -462,16 +462,103 @@ fn write_transcript(path: &Path, messages: &[Value]) -> Result<(), AgentError> {
     fh_store::atomic_write(path, text.as_bytes()).map_err(|e| AgentError::Transcript(e.to_string()))
 }
 
+/// Отпечаток файла: sha256 в шестнадцатеричном виде.
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    format!("{:x}", hasher.finalize())
+}
+
+/// Что записано в транскрипт последним: длина и отпечаток файла.
+#[derive(Debug, Clone)]
+struct TranscriptState {
+    len: usize,
+    sha: String,
+}
+
+/// Записать транскрипт и запомнить, что именно записано.
+fn save_transcript(path: &Path, messages: &[Value]) -> Result<TranscriptState, AgentError> {
+    write_transcript(path, messages)?;
+    let text = serde_json::to_string_pretty(messages)
+        .map_err(|e| AgentError::Transcript(e.to_string()))?;
+    Ok(TranscriptState {
+        len: messages.len(),
+        sha: sha256_hex(text.as_bytes()),
+    })
+}
+
+/// Принять правку `transcript.json`, сделанную человеком или моделью.
+///
+/// Порт `load_transcript_if_edited`: элементы, дописанные после последней
+/// записи, сохраняются после отредактированных. Возвращает ноту для модели.
+fn load_if_edited(
+    path: &Path,
+    messages: &mut Vec<Value>,
+    state: &mut TranscriptState,
+) -> Option<String> {
+    let raw = std::fs::read(path).ok()?;
+    let sha = sha256_hex(&raw);
+    if sha == state.sha {
+        return None;
+    }
+    let parsed = serde_json::from_slice::<Value>(&raw)
+        .ok()
+        .and_then(|value| match value {
+            Value::Array(items) => Some(items),
+            Value::Object(mut map) => map
+                .remove("items")
+                .and_then(|items| items.as_array().cloned()),
+            _ => None,
+        });
+    let Some(items) = parsed.filter(|items| items.iter().all(Value::is_object)) else {
+        state.sha = sha;
+        return Some(
+            "[harness] transcript.json was edited but could not be loaded \
+(expected {\"items\": [ {...}, ... ]}); the previous transcript is used."
+                .to_string(),
+        );
+    };
+    let before = state.len.min(messages.len());
+    let tail: Vec<Value> = messages[before..].to_vec();
+    let kept = if tail.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "; the {} items of the current turn were appended after them",
+            tail.len()
+        )
+    };
+    let after = items.len();
+    // Наш транскрипт хранит системный промпт первым элементом: если правка его
+    // выбросила, возвращаем — иначе следующий запрос уйдёт без инструкций.
+    let mut adopted = items;
+    if let Some(system) = messages
+        .first()
+        .filter(|message| message.get("role").and_then(Value::as_str) == Some("system"))
+    {
+        if adopted
+            .first()
+            .and_then(|message| message.get("role"))
+            .and_then(Value::as_str)
+            != Some("system")
+        {
+            adopted.insert(0, system.clone());
+        }
+    }
+    *messages = adopted;
+    messages.extend(tail);
+    state.sha = sha;
+    Some(format!(
+        "[harness] loaded your edited transcript.json ({before} -> {after} items{kept})."
+    ))
+}
+
 /// Закрыть чекпоинт хода, если он был открыт: undo перестаёт отказывать.
 fn finish_snapshot(snapshots: Option<&fh_store::Snapshots>, checkpoint: Option<&String>) {
     if let (Some(snapshots), Some(checkpoint)) = (snapshots, checkpoint) {
         let _ = snapshots.finish(checkpoint);
     }
-}
-
-fn read_transcript(path: &Path) -> Option<Vec<Value>> {
-    let text = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str::<Vec<Value>>(&text).ok()
 }
 
 /// Полный вывод вызова для интерфейса: (call_id, stdout, stderr).
@@ -545,7 +632,7 @@ before they returned; each got an error result. Re-run them if still needed."
         messages.push(json!({ "role": "user", "content": user_content(task, &cfg.images) }));
         messages
     };
-    write_transcript(&cfg.transcript_path, &messages)?;
+    let mut transcript_state = save_transcript(&cfg.transcript_path, &messages)?;
 
     let mut seq = 0u64;
     let started = Instant::now();
@@ -585,6 +672,13 @@ before they returned; each got an error result. Re-run them if still needed."
             );
             finish_snapshot(snapshots.as_ref(), checkpoint.as_ref());
             return Err(AgentError::Stream("отменено".into()));
+        }
+
+        // Правка transcript.json важнее нашей версии: принимаем её до запроса.
+        if let Some(note) =
+            load_if_edited(&cfg.transcript_path, &mut messages, &mut transcript_state)
+        {
+            messages.push(json!({ "role": "user", "content": note }));
         }
 
         if !overflow_compacted {
@@ -777,7 +871,7 @@ no final answer was received";
                 cfg.pricing.as_ref().map(|_| cost_usd),
                 started,
             );
-            write_transcript(&cfg.transcript_path, &messages)?;
+            save_transcript(&cfg.transcript_path, &messages)?;
             finish_snapshot(snapshots.as_ref(), checkpoint.as_ref());
             emit(on_event, &mut seq, Event::TurnFinished { turn_id: turn });
             emit(
@@ -803,7 +897,7 @@ no final answer was received";
         }
         assistant["tool_calls"] = Value::Array(tool_calls_json);
         messages.push(assistant);
-        write_transcript(&cfg.transcript_path, &messages)?;
+        transcript_state = save_transcript(&cfg.transcript_path, &messages)?;
 
         for (index, call) in calls.values().enumerate() {
             let k = index + 1;
@@ -876,7 +970,7 @@ no final answer was received";
                     "role": "user",
                     "content": "[harness] the user interrupted your previous turn."
                 }));
-                let _ = write_transcript(&cfg.transcript_path, &messages);
+                let _ = save_transcript(&cfg.transcript_path, &messages);
                 finish_snapshot(snapshots.as_ref(), checkpoint.as_ref());
                 emit(
                     on_event,
@@ -918,6 +1012,13 @@ no final answer was received";
             );
         }
 
+        // Правка, сделанная через shell во время хода: принимаем до записи файла.
+        if let Some(note) =
+            load_if_edited(&cfg.transcript_path, &mut messages, &mut transcript_state)
+        {
+            messages.push(json!({ "role": "user", "content": note }));
+        }
+
         append_status(
             &mut messages,
             cfg,
@@ -929,16 +1030,9 @@ no final answer was received";
             cfg.pricing.as_ref().map(|_| cost_usd),
             started,
         );
-        write_transcript(&cfg.transcript_path, &messages)?;
+        transcript_state = save_transcript(&cfg.transcript_path, &messages)?;
         finish_snapshot(snapshots.as_ref(), checkpoint.as_ref());
         emit(on_event, &mut seq, Event::TurnFinished { turn_id: turn });
-
-        // Модель могла отредактировать транскрипт между ходами.
-        if let Some(edited) = read_transcript(&cfg.transcript_path) {
-            if edited != messages {
-                messages = edited;
-            }
-        }
 
         if cancel.is_cancelled() {
             emit(
