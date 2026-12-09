@@ -75,6 +75,8 @@ pub struct ChatClient {
     api: Api,
     effort: Option<String>,
     thinking: bool,
+    /// Предел токенов ответа (для запроса сводки).
+    max_output_tokens: Option<u32>,
 }
 
 impl ChatClient {
@@ -109,7 +111,15 @@ impl ChatClient {
             api,
             effort: None,
             thinking: false,
+            max_output_tokens: None,
         }
+    }
+
+    /// Предел токенов ответа: запрос сводки не должен занимать всё окно.
+    #[must_use]
+    pub fn with_max_tokens(mut self, tokens: u32) -> Self {
+        self.max_output_tokens = Some(tokens);
+        self
     }
 
     /// Уровень reasoning и thinking для следующих запросов.
@@ -152,6 +162,9 @@ impl ChatClient {
         }
         if self.thinking {
             body["enable_thinking"] = json!(true);
+        }
+        if let Some(tokens) = self.max_output_tokens {
+            body["max_tokens"] = json!(tokens);
         }
 
         let resp = send_with_retries(|| {
@@ -208,6 +221,9 @@ impl ChatClient {
             body["reasoning"] = json!({"effort": effort});
         }
         let url = responses_url(&self.base);
+        if let Some(tokens) = self.max_output_tokens {
+            body["max_output_tokens"] = json!(tokens);
+        }
         let resp = send_with_retries(|| {
             let mut req = self.http.post(&url).json(&body);
             if let Some(key) = &self.api_key {
@@ -307,6 +323,9 @@ impl ChatClient {
             body["max_tokens"] = json!(8192);
         }
         let url = anthropic_url(&self.base);
+        if let Some(tokens) = self.max_output_tokens {
+            body["max_tokens"] = json!(tokens);
+        }
         let resp = send_with_retries(|| {
             let mut req = self.http.post(&url).json(&body);
             if let Some(key) = &self.api_key {
