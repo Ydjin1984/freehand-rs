@@ -14,7 +14,7 @@
 ## Короткий ответ
 
 Полного паритета нет. Из 13 крупных групп ни одна не закрыта полностью: 10 частично, 3 не начаты.
-По объёму: оригинал — ~19,4 тыс. строк Python + ~12,6 тыс. JavaScript, 147 тестовых файлов и 1315 тестовых функций; порт — ~16,1 тыс. строк Rust и 133 теста.
+По объёму: оригинал — ~19,4 тыс. строк Python + ~12,6 тыс. JavaScript, 147 тестовых файлов и 1315 тестовых функций; порт — ~16,1 тыс. строк Rust и 139 тестов.
 
 Главное, чего не хватает для поведения «как оригинал»:
 
@@ -85,7 +85,7 @@
 Команды: у оригинала 25 (`/model`, `/effort`, `/thinking`, `/theme`, `/resume`, `/init`, `/review`, `/context`, `/skills`, `/diff`, `/undo`, `/copy`, `/fork`, `/vim`, `/mouse`, `/export`, `/status`, `/usage`, `/new`, `/rename`, `/mcp`, `/login`, `/logout`, `/help`, `/quit`).
 У нас 28: все 25 команд оригинала плюс `/trust`, `/elevate`, `/exit` (итого 28 записей). `@`-файлы, `!`/`!!` и `Esc Esc` уже есть; нет автодополнения слэш-команд и пользовательских команд.
 
-## Модельный контекст: самый важный разрыв
+## Модельный контекст
 
 Оригинал перед первым сообщением собирает `<context>`:
 
@@ -93,9 +93,19 @@
 - `<user_instructions>`: `$FREEHAND_HOME/AGENTS.md`;
 - `<project_instructions>`: `AGENTS.md` от корня репозитория до cwd (или `CLAUDE.md`);
 - `<skills>`: имя, описание и путь каждой skill;
-- MCP-нота, если настроены серверы.
+- `<mcp_servers>`: имена серверов и команды `fh mcp`.
 
-У нас `<context>` собирается: environment, пользовательский и проектные `AGENTS.md`/`CLAUDE.md`, `<skills>` и `<mcp>` для HTTP- и stdio-серверов. После каждого хода в транскрипт добавляется `[harness] turn N | context ... tokens | total in/out ... | ... elapsed` — модель её видит. Отличия: MCP stdio, `cost`/`cached` и Anthropic/Responses.
+Порт повторяет порядок и тексты: `environment` → инструкции → `<skills>` → `<mcp_servers>`, усечение файла помечается `…[truncated; full file: …]`, не-UTF-8 читается с заменой, skills дедуплицируются по имени (проектный заменяет личный), `disable-model-invocation` прячет skill от модели, склеенные описания (`>`, `|`, продолжение отступом) читаются, порядок — обход каталогов, а не алфавит.
+
+Что ещё расходится:
+
+| Что | Оригинал | У нас |
+|---|---|---|
+| ОС в `<environment>` | `platform.release()` (`Windows 10`), `platform.machine()` (`AMD64`) | `Windows 10` и `PROCESSOR_ARCHITECTURE`; для Linux/macOS приблизительно |
+| Дата | локальная | локальная (`time::OffsetDateTime::now_local`), UTC при отказе |
+| Доверие | по папке, решение запоминается | глобально (`trust`), по умолчанию доверять всему |
+| MCP-список | из `~/.freehand/config.json` (`mcp_servers`) | из `mcp.json` репозитория (`mcpServers`) |
+| Промпт | `INTERACTIVE_NOTE`, `DISPLAY_NOTE`, `progress_updates` | без них |
 
 ## Что уже паритетно
 
@@ -106,13 +116,13 @@
 | Сессии, атомарная запись, resume, undo, импорт Python-сессии | W2, §13, 8 тестов store |
 | TUI: лента веток, две линии, шкала, снимки 80/120/160, ru/en, ASCII | W3, 48 тестов TUI |
 | Поиск `Ctrl-R`/`Ctrl-F`, переходы, редактор, очередь, кэш | W3, живые прогоны |
-| `usage`, шкала, `--context-window`, `/model`, запись токенов | W4-срез, 103 теста |
+| `usage`, шкала, `--context-window`, `/model`, запись токенов | W4-срез, 139 тестов |
 | Anthropic Messages: текст, инструменты, изображения | живой `deepseek-flash`: `Say OK` → `OK`, shell tool → `Get-Location` |
-| `<context>`: environment, AGENTS/CLAUDE, skills, `/trust` | живой прогон с mock: `has_context=True`, `has_project=True` |
+| `<context>`: environment, AGENTS/CLAUDE, skills, `<mcp_servers>`, `/trust` | юнит-тесты `context.rs`, живой прогон с mock: `has_context=True`, `has_project=True` |
 | `[harness]` статусная строка после хода | тест parity: `[harness] turn 1`, `turn 2` |
 | retry/backoff на 408/429/5xx | `fh-providers`, тесты `retry_delay_is_bounded`, `retryable_statuses` |
 | изображения: CLI `--image` и TUI `Ctrl-V` | живой запрос: `type=text`, `type=image_url` |
-| MCP HTTP: `tools`/`call` + `<mcp>`-нота | живой `context7`: `resolve-library-id` вернул `/tokio-rs/tokio` |
+| MCP HTTP: `tools`/`call` + `<mcp_servers>`-нота | живой `context7`: `resolve-library-id` вернул `/tokio-rs/tokio` |
 | TUI UX: меню `/`, mouse scroll, клики по файлам, Shift+Enter, Ctrl-V text/image | снимки `menu_overlay`, `input_path`, `input_paste`; живой ввод |
 | Markdown-рендер ответов | снимок `markdown_render`: заголовки, **жирный**, `код`, блоки, списки, цитаты, правила |
 

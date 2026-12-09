@@ -1,10 +1,26 @@
-//! Контекст первого сообщения: среда, инструкции и skills.
+//! Контекст первого сообщения: среда, инструкции, skills и MCP-серверы.
+//!
+//! Порт `session.py` (`environment`, `skills`, `context_block`). Порядок частей,
+//! теги и тексты — как в оригинале; отличие только в том, что модели честно
+//! называется фактическая оболочка.
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_FILE_CHARS: usize = 40_000;
+/// Сколько символов SKILL.md читается ради front matter.
+const MAX_SKILL_HEAD: usize = 8000;
+/// Предел описания skill в строке списка.
+const MAX_DESCRIPTION_CHARS: usize = 500;
+
+/// Одна skill для `<skills>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Skill {
+    name: String,
+    description: String,
+    path: PathBuf,
+    /// Может ли skill предлагаться модели (`disable-model-invocation`).
+    model_invocation: bool,
+}
 
 /// Собрать `<context>` для первого сообщения сессии.
 pub fn context_block(cwd: &Path, home: &Path, include_project: bool, mcp: &[String]) -> String {
@@ -20,6 +36,24 @@ pub fn context_block(cwd: &Path, home: &Path, include_project: bool, mcp: &[Stri
             parts.push(tagged("project_instructions", &path, &text));
         }
     }
+    let listed: Vec<Skill> = skills(cwd, home, include_project)
+        .into_iter()
+        .filter(|skill| skill.model_invocation)
+        .collect();
+    if !listed.is_empty() {
+        let mut text = String::from(
+            "Instructions the person keeps for particular kinds of task, one file each. Read a file when your task matches its description.",
+        );
+        for skill in &listed {
+            text.push_str(&format!(
+                "\n- {}: {} ({})",
+                skill.name,
+                skill.description,
+                skill.path.display()
+            ));
+        }
+        parts.push(format!("<skills>\n{text}\n</skills>"));
+    }
     if !mcp.is_empty() {
         let rows = mcp
             .iter()
@@ -27,24 +61,44 @@ pub fn context_block(cwd: &Path, home: &Path, include_project: bool, mcp: &[Stri
             .collect::<Vec<_>>()
             .join("\n");
         parts.push(format!(
-            "<mcp>\nMCP servers are configured. List tools: fh mcp tools <server>. Call: fh mcp call <server> <tool> '<json>'.\n{rows}\n</mcp>"
+            "<mcp_servers>\nMCP servers the person has set up, reached from PowerShell: \
+`fh mcp tools <server>` lists a server's tools, `fh mcp tools <server> <tool>` shows one with its input schema, \
+and `fh mcp call <server> <tool> '<JSON arguments>'` calls it.\n{rows}\n</mcp_servers>"
         ));
-    }
-    let skills = skills(cwd, home, include_project);
-    if !skills.is_empty() {
-        let mut text = String::from(
-            "Instructions the person keeps for particular kinds of task, one file each. Read a file when your task matches its description.",
-        );
-        for (name, description, path) in &skills {
-            text.push_str(&format!("\n- {name}: {description} ({})", path.display()));
-        }
-        parts.push(format!("<skills>\n{text}\n</skills>"));
     }
     format!("<context>\n{}\n</context>\n\n", parts.join("\n"))
 }
 
+/// Список skills: имя, описание и путь (для `fh skills` и списка в TUI).
+#[must_use]
+pub fn skill_list(
+    cwd: &Path,
+    home: &Path,
+    include_project: bool,
+) -> Vec<(String, String, PathBuf)> {
+    skills(cwd, home, include_project)
+        .into_iter()
+        .map(|skill| (skill.name, skill.description, skill.path))
+        .collect()
+}
+
+/// Один файл инструкций внутри тега; длинный файл помечается как усечённый.
+fn tagged(tag: &str, path: &Path, text: &str) -> String {
+    let body = if text.chars().count() > MAX_FILE_CHARS {
+        let head: String = text.chars().take(MAX_FILE_CHARS).collect();
+        format!("{head}\n…[truncated; full file: {}]", path.display())
+    } else {
+        text.to_string()
+    };
+    format!(
+        "<{tag} path=\"{}\">\n{}\n</{tag}>",
+        path.display(),
+        body.trim()
+    )
+}
+
 fn environment(cwd: &Path) -> String {
-    let os = format!("{} ({})", os_name(), std::env::consts::ARCH);
+    let os = format!("{} ({})", os_name(), machine());
     let mut lines = vec![
         format!("cwd: {}", cwd.display()),
         format!("os: {os}"),
@@ -57,35 +111,29 @@ fn environment(cwd: &Path) -> String {
     lines.join("\n")
 }
 
-fn os_name() -> &'static str {
+fn os_name() -> String {
     match std::env::consts::OS {
-        "windows" => "Windows",
-        "macos" => "macOS",
-        "linux" => "Linux",
-        other => other,
+        // `platform.release()` в Python возвращает «10» и на Windows 11.
+        "windows" => "Windows 10".to_string(),
+        "macos" => "macOS".to_string(),
+        "linux" => "Linux".to_string(),
+        other => other.to_string(),
     }
 }
 
-fn today() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0);
-    let (year, month, day) = civil_from_days((secs / 86_400) as i64);
-    format!("{year:04}-{month:02}-{day:02}")
+fn machine() -> String {
+    std::env::var("PROCESSOR_ARCHITECTURE")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| std::env::consts::ARCH.to_string())
 }
 
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let year = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (year + if month <= 2 { 1 } else { 0 }, month, day)
+fn today() -> String {
+    use time::macros::format_description;
+    use time::OffsetDateTime;
+    let format = format_description!("[year]-[month]-[day]");
+    let now = OffsetDateTime::now_local().unwrap_or_else(|_| OffsetDateTime::now_utc());
+    now.format(&format).unwrap_or_else(|_| String::new())
 }
 
 fn git_root(cwd: &Path) -> Option<PathBuf> {
@@ -104,8 +152,9 @@ fn read_instructions(path: &Path) -> Option<(PathBuf, String)> {
     if !path.is_file() {
         return None;
     }
-    let text = std::fs::read_to_string(path).ok()?;
-    let text: String = text.chars().take(MAX_FILE_CHARS).collect();
+    // Как в оригинале: не-UTF-8 байты заменяются, файл не пропадает.
+    let bytes = std::fs::read(path).ok()?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
     Some((path.to_path_buf(), text))
 }
 
@@ -122,101 +171,136 @@ fn project_instructions(cwd: &Path) -> Vec<(PathBuf, String)> {
     dirs.reverse();
     let mut out = Vec::new();
     for dir in dirs {
-        let agents = dir.join("AGENTS.md");
-        if let Some(item) = read_instructions(&agents) {
-            out.push(item);
-            continue;
-        }
-        if let Some(item) = read_instructions(&dir.join("CLAUDE.md")) {
-            out.push(item);
+        for name in ["AGENTS.md", "CLAUDE.md"] {
+            let candidate = dir.join(name);
+            if let Some((path, text)) = read_instructions(&candidate) {
+                out.push((path, text));
+                break;
+            }
         }
     }
     out
 }
 
-fn tagged(tag: &str, path: &Path, text: &str) -> String {
-    format!(
-        "<{tag} path=\"{}\">\n{}\n</{tag}>",
-        path.display(),
-        text.trim()
-    )
-}
-
-/// Skills, которые видит модель: (имя, описание, путь).
-pub fn skill_list(
-    cwd: &Path,
-    home: &Path,
-    include_project: bool,
-) -> Vec<(String, String, PathBuf)> {
-    skills(cwd, home, include_project)
-}
-
-fn skills(cwd: &Path, home: &Path, include_project: bool) -> Vec<(String, String, PathBuf)> {
-    let mut roots = vec![home.join("skills")];
-    if include_project {
-        let root = git_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
-        for base in [root, cwd.to_path_buf()] {
-            roots.push(base.join(".agents").join("skills"));
-            roots.push(base.join(".freehand").join("skills"));
+/// Где искать skills: сначала личные, затем (в доверенной папке) проектные.
+fn skill_dirs(cwd: &Path, home: &Path, project: bool) -> Vec<PathBuf> {
+    let mut dirs = vec![home.join("skills")];
+    if project {
+        let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+        let mut bases: Vec<PathBuf> = Vec::new();
+        bases.push(git_root(&cwd).unwrap_or_else(|| cwd.clone()));
+        if !bases.contains(&cwd) {
+            bases.push(cwd);
+        }
+        for base in bases {
+            dirs.push(base.join(".agents").join("skills"));
+            dirs.push(base.join(".freehand").join("skills"));
         }
     }
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for root in roots {
-        if !seen.insert(root.clone()) {
+    dirs
+}
+
+fn skills(cwd: &Path, home: &Path, project: bool) -> Vec<Skill> {
+    let mut found: Vec<Skill> = Vec::new();
+    for root in skill_dirs(cwd, home, project) {
+        if !root.is_dir() {
             continue;
         }
         let Ok(entries) = std::fs::read_dir(&root) else {
             continue;
         };
-        for entry in entries.flatten() {
-            let dir = entry.path();
-            let file = dir.join("SKILL.md");
-            let Ok(text) = std::fs::read_to_string(&file) else {
+        let mut files: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path().join("SKILL.md"))
+            .filter(|file| file.is_file())
+            .collect();
+        files.sort();
+        for file in files {
+            let Ok(bytes) = std::fs::read(&file) else {
                 continue;
             };
-            let (name, description) = skill_meta(&text);
-            let name = name.unwrap_or_else(|| {
-                dir.file_name()
-                    .map(|name| name.to_string_lossy().to_string())
-                    .unwrap_or_default()
-            });
-            let description = description.unwrap_or_default();
-            if !name.is_empty() {
-                out.push((name, description, file));
+            let text = String::from_utf8_lossy(&bytes);
+            let head: String = text.chars().take(MAX_SKILL_HEAD).collect();
+            let meta = front_matter(&head);
+            let name = match meta.get("name").filter(|name| !name.is_empty()) {
+                Some(name) => name.clone(),
+                None => match file.parent().and_then(Path::file_name) {
+                    Some(name) => name.to_string_lossy().into_owned(),
+                    None => continue,
+                },
+            };
+            if name.is_empty() {
+                continue;
+            }
+            let description: String = meta
+                .get("description")
+                .map(|description| description.split_whitespace().collect::<Vec<_>>().join(" "))
+                .unwrap_or_default();
+            let description: String = description.chars().take(MAX_DESCRIPTION_CHARS).collect();
+            let skill = Skill {
+                name: name.clone(),
+                description,
+                path: file,
+                model_invocation: model_invocation(meta.get("disable-model-invocation")),
+            };
+            // Одно имя — одна запись; проектный skill заменяет личный на том же месте.
+            match found.iter_mut().find(|existing| existing.name == name) {
+                Some(existing) => *existing = skill,
+                None => found.push(skill),
             }
         }
     }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    out
+    found
 }
 
-fn skill_meta(text: &str) -> (Option<String>, Option<String>) {
+/// Прятать ли skill от модели. `disable-model-invocation: true/yes/1`.
+fn model_invocation(value: Option<&String>) -> bool {
+    let value = value
+        .map(|value| value.trim().to_lowercase())
+        .unwrap_or_default();
+    !matches!(value.as_str(), "true" | "yes" | "1")
+}
+
+/// `key: value` между первыми `---`: кавычки, продолжение отступом, `>` и `|`.
+fn front_matter(text: &str) -> std::collections::BTreeMap<String, String> {
+    let mut out = std::collections::BTreeMap::new();
     let mut lines = text.lines();
     if lines.next().map(str::trim) != Some("---") {
-        return (None, None);
+        return out;
     }
-    let mut name = None;
-    let mut description = None;
+    let mut key: Option<String> = None;
     for line in lines {
-        let line = line.trim();
-        if line == "---" {
+        if line.trim() == "---" {
             break;
         }
-        if let Some((key, value)) = line.split_once(':') {
-            let value = value
-                .trim()
-                .trim_matches('"')
-                .trim_matches('\'')
-                .to_string();
-            match key.trim() {
-                "name" => name = Some(value),
-                "description" => description = Some(value),
-                _ => {}
+        if let Some(current) = &key {
+            if line.starts_with(' ') || line.starts_with('\t') {
+                let merged = format!(
+                    "{} {}",
+                    out.get(current).cloned().unwrap_or_default(),
+                    line.trim()
+                );
+                out.insert(current.clone(), merged.trim().to_string());
+                continue;
             }
         }
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let name = name.trim();
+        if name.is_empty() || name.starts_with('#') {
+            continue;
+        }
+        let value = value.trim();
+        let stored = if matches!(value, ">" | "|" | ">-" | "|-") {
+            String::new()
+        } else {
+            value.trim_matches(|ch| ch == '"' || ch == '\'').to_string()
+        };
+        out.insert(name.to_string(), stored);
+        key = Some(name.to_string());
     }
-    (name, description)
+    out
 }
 
 #[cfg(test)]
@@ -230,6 +314,12 @@ mod tests {
         dir
     }
 
+    fn write_skill(root: &Path, dir: &str, body: &str) {
+        let skill = root.join(dir);
+        std::fs::create_dir_all(&skill).expect("skill");
+        std::fs::write(skill.join("SKILL.md"), body).expect("write");
+    }
+
     #[test]
     fn includes_environment_and_user_instructions() {
         let dir = temp("user");
@@ -239,6 +329,10 @@ mod tests {
         assert!(block.contains(&dir.display().to_string()));
         assert!(block.contains("<user_instructions"));
         assert!(block.contains("всегда проверяй тесты"));
+        assert!(
+            block.contains("shell: pwsh"),
+            "модели сообщается фактическая оболочка"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -256,13 +350,11 @@ mod tests {
     #[test]
     fn lists_skills() {
         let dir = temp("skills");
-        let skill = dir.join("skills").join("release");
-        std::fs::create_dir_all(&skill).expect("skill");
-        std::fs::write(
-            skill.join("SKILL.md"),
+        write_skill(
+            &dir.join("skills"),
+            "release",
             "---\nname: release\ndescription: Cut a release\n---\nbody",
-        )
-        .expect("write");
+        );
         let block = context_block(&dir, &dir, false, &[]);
         assert!(block.contains("<skills>"));
         assert!(block.contains("release: Cut a release"));
@@ -270,12 +362,103 @@ mod tests {
     }
 
     #[test]
+    fn a_skill_with_disabled_model_invocation_is_hidden() {
+        let dir = temp("skills-hidden");
+        write_skill(
+            &dir.join("skills"),
+            "secret",
+            "---\nname: secret\ndescription: Hidden\n---\nbody",
+        );
+        write_skill(
+            &dir.join("skills"),
+            "silent",
+            "---\nname: silent\ndescription: Quiet\ndisable-model-invocation: yes\n---\nbody",
+        );
+        let block = context_block(&dir, &dir, false, &[]);
+        assert!(block.contains("secret: Hidden"));
+        assert!(!block.contains("silent"), "skill спрятан от модели");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_project_skill_replaces_the_personal_one() {
+        let home = temp("skills-home");
+        let project = temp("skills-project");
+        write_skill(
+            &home.join("skills"),
+            "deploy",
+            "---\nname: deploy\ndescription: личный\n---\nbody",
+        );
+        write_skill(
+            &project.join(".freehand").join("skills"),
+            "deploy",
+            "---\nname: deploy\ndescription: проектный\n---\nbody",
+        );
+        let block = context_block(&project, &home, true, &[]);
+        assert!(block.contains("deploy: проектный"));
+        assert!(!block.contains("deploy: личный"), "одна запись на имя");
+        assert_eq!(block.matches("- deploy:").count(), 1);
+        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&project);
+    }
+
+    #[test]
+    fn folded_and_multiline_descriptions_are_read() {
+        let dir = temp("skills-folded");
+        write_skill(
+            &dir.join("skills"),
+            "alpha",
+            "---\nname: alpha\ndescription: >\n  первая строка\n  вторая строка\n---\n",
+        );
+        let block = context_block(&dir, &dir, false, &[]);
+        assert!(
+            block.contains("alpha: первая строка вторая строка"),
+            "склейка описания: {block}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_long_instruction_file_is_marked_as_truncated() {
+        let dir = temp("truncated");
+        std::fs::write(dir.join("AGENTS.md"), "я".repeat(MAX_FILE_CHARS + 10)).expect("write");
+        let block = context_block(&dir, &dir, false, &[]);
+        assert!(block.contains("…[truncated; full file:"), "маркер усечения");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_with_invalid_utf8_is_kept_with_replacement() {
+        let dir = temp("broken-utf8");
+        std::fs::write(dir.join("AGENTS.md"), b"\xff\xfe valid tail").expect("write");
+        let block = context_block(&dir, &dir, false, &[]);
+        assert!(block.contains("valid tail"), "файл не пропадает");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn mcp_note_lists_servers() {
         let dir = temp("mcp-note");
         let block = context_block(&dir, &dir, false, &["context7".to_string()]);
-        assert!(block.contains("<mcp>"));
+        assert!(block.contains("<mcp_servers>"));
         assert!(block.contains("context7"));
-        assert!(block.contains("fh mcp tools"));
+        assert!(block.contains("`fh mcp tools <server> <tool>` shows one with its input schema"));
+        assert!(!block.contains("<skills>"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mcp_note_comes_after_skills() {
+        let dir = temp("mcp-order");
+        write_skill(
+            &dir.join("skills"),
+            "release",
+            "---\nname: release\ndescription: Cut\n---\n",
+        );
+        let block = context_block(&dir, &dir, false, &["srv".to_string()]);
+        let skills_at = block.find("<skills>").expect("skills");
+        let mcp_at = block.find("<mcp_servers>").expect("mcp");
+        assert!(skills_at < mcp_at, "skills раньше MCP, как в оригинале");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
