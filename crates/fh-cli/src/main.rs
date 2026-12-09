@@ -1300,21 +1300,108 @@ fn mcp_call(name: &str, tool: &str, arguments: Option<&str>) -> i32 {
             return 1;
         }
     };
-    if let Some(content) = value["result"]["content"].as_array() {
-        for item in content {
-            if let Some(text) = item["text"].as_str() {
-                println!("{text}");
-            } else {
-                println!("{}", serde_json::to_string_pretty(item).unwrap_or_default());
-            }
-        }
-    } else {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&value["result"]).unwrap_or_default()
-        );
+    let text = mcp_result_text(&value["result"]);
+    if !text.is_empty() {
+        println!("{text}");
+    }
+    // isError — ошибка инструмента, а не транспорта: код 1, как в оригинале.
+    if value["result"]["isError"].as_bool() == Some(true) {
+        return 1;
     }
     0
+}
+
+/// Расширение файла по MIME-типу: только безопасные символы, иначе in.
+fn safe_ext(mime: &str) -> String {
+    let subtype = mime.split('/').nth(1).unwrap_or(mime);
+    let raw = subtype
+        .split('+')
+        .next()
+        .unwrap_or(subtype)
+        .split(';')
+        .next()
+        .unwrap_or(subtype)
+        .trim()
+        .to_lowercase();
+    if !raw.is_empty() && raw.chars().all(|ch| ch.is_ascii_alphanumeric()) {
+        raw
+    } else {
+        "bin".to_string()
+    }
+}
+
+/// Результат инструмента как текст: текст, медиа в файл, ресурсы (порт result_text).
+fn mcp_result_text(result: &Value) -> String {
+    let mut out: Vec<String> = Vec::new();
+    if let Some(content) = result.get("content").and_then(Value::as_array) {
+        for part in content {
+            let Some(part) = part.as_object() else {
+                continue;
+            };
+            let kind = part.get("type").and_then(Value::as_str).unwrap_or_default();
+            match kind {
+                "text" => out.push(
+                    part.get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                ),
+                "image" | "audio" => {
+                    use base64::Engine;
+                    let data = part.get("data").and_then(Value::as_str).unwrap_or_default();
+                    let mime = part
+                        .get("mimeType")
+                        .and_then(Value::as_str)
+                        .unwrap_or("application/octet-stream");
+                    let path = std::env::temp_dir().join(format!(
+                        "{kind}-{}.{ext}",
+                        out.len() + 1,
+                        ext = safe_ext(mime)
+                    ));
+                    match base64::engine::general_purpose::STANDARD.decode(data) {
+                        Ok(bytes) => match std::fs::write(&path, bytes) {
+                            Ok(()) => {
+                                out.push(format!("[{kind} ({mime}) saved to {}]", path.display()))
+                            }
+                            Err(err) => {
+                                out.push(format!("[{kind} ({mime}) could not be saved: {err}]"))
+                            }
+                        },
+                        Err(err) => {
+                            out.push(format!("[{kind} ({mime}) could not be saved: {err}]"))
+                        }
+                    }
+                }
+                "resource" => {
+                    let res = part.get("resource").cloned().unwrap_or(Value::Null);
+                    match res.get("text").and_then(Value::as_str) {
+                        Some(text) => out.push(text.to_string()),
+                        None => out.push(format!(
+                            "[resource {}]",
+                            res.get("uri").and_then(Value::as_str).unwrap_or_default()
+                        )),
+                    }
+                }
+                "resource_link" => out.push(format!(
+                    "[resource {}]",
+                    part.get("uri").and_then(Value::as_str).unwrap_or_default()
+                )),
+                _ => out.push(serde_json::to_string(part).unwrap_or_default()),
+            }
+        }
+    }
+    if out.is_empty() {
+        if let Some(structured) = result
+            .get("structuredContent")
+            .filter(|value| !value.is_null())
+        {
+            out.push(serde_json::to_string_pretty(structured).unwrap_or_default());
+        }
+    }
+    out.join(
+        "
+",
+    )
 }
 
 fn models_cmd(lang: Lang, sync: bool) -> i32 {
@@ -2642,6 +2729,22 @@ mod mcp_tests {
         assert!(mcp_servers(&path).is_empty(), "сервер удалён");
         assert_eq!(mcp_remove_at(&path, "ctx"), 1, "повторное удаление — код 1");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn result_text_covers_resources_and_structured_content() {
+        let result = json!({
+            "content": [
+                { "type": "text", "text": "привет" },
+                { "type": "resource_link", "uri": "file:///a" }
+            ]
+        });
+        assert_eq!(mcp_result_text(&result), "привет\n[resource file:///a]");
+        let structured = json!({ "structuredContent": { "a": 1 } });
+        assert!(
+            mcp_result_text(&structured).contains("\"a\": 1"),
+            "пустой текст → structuredContent"
+        );
     }
 
     #[test]
