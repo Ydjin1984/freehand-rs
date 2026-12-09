@@ -9,7 +9,7 @@
 | Область | Итог |
 |---|---|
 | Команда | второй бинарь `free` из того же кода; справка, версия и `doctor` называют имя, которым программу запустили (`free` или `fh`) |
-| Установка | `scripts/install.ps1`: скачивает релизный архив, ставит `free.exe` и `fh.exe` в `%LOCALAPPDATA%\FreeHand\bin`, дописывает каталог в пользовательский `PATH`; параметры `-Version`, `-InstallDir`, `-FromBuild`, `-NoPath`, `-Force` |
+| Установка | `scripts/install.ps1`: скачивает релизный архив, сверяет SHA256, ставит `free.exe` и `fh.exe` в `%LOCALAPPDATA%\FreeHand\bin`, дописывает каталог в пользовательский `PATH`; параметры `-Version`, `-InstallDir`, `-FromBuild`, `-NoPath`, `-Force`. Для приватного репозитория качает через `gh`, иначе прямой ссылкой |
 | Установка одной строкой | `irm https://raw.githubusercontent.com/Ydjin1984/freehand-rs/main/scripts/install.ps1 \| iex` |
 | Релиз | workflow `.github/workflows/release.yml` на тег `v*`: сборка, тесты, архив `free-windows-x86_64.zip`, SHA256 и публикация в Releases |
 | Упаковка | `scripts/package.ps1` кладёт оба бинаря и пишет контрольную сумму рядом с архивом |

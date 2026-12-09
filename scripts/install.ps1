@@ -44,31 +44,78 @@ function Write-Step([string]$Text) { Write-Host "→ $Text" -ForegroundColor Cya
 function Write-Ok([string]$Text) { Write-Host "✓ $Text" -ForegroundColor Green }
 function Write-Warn([string]$Text) { Write-Host "! $Text" -ForegroundColor Yellow }
 
+function Test-Sha256 {
+    param([string]$File, [string]$Expected)
+
+    if (-not $Expected) { return }
+    $actual = (Get-FileHash -Path $File -Algorithm SHA256).Hash.ToLower()
+    if ($actual -ne $Expected.ToLower()) { throw "SHA256 не совпал: ожидался $Expected, получен $actual" }
+    Write-Ok 'Контрольная сумма SHA256 совпала'
+}
+
 function Get-ReleaseZip {
     param([string]$Repo, [string]$Version, [string]$Asset, [string]$Destination)
+
+    $dir = Split-Path -Parent $Destination
+    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $tag = if ($Version -eq 'latest') { $null } elseif ($Version.StartsWith('v')) { $Version } else { "v$Version" }
+
+    # Приватный репозиторий отдаёт 404 на прямую ссылку, поэтому сначала пробуем gh:
+    # он скачивает через API с токеном залогиненного пользователя.
+    $gh = Get-Command gh -ErrorAction SilentlyContinue
+    if ($gh) {
+        & gh auth status *> $null
+        if ($LASTEXITCODE -eq 0) {
+            $what = if ($tag) { $tag } else { 'latest' }
+            Write-Step "Скачиваю через gh: $Repo $what"
+            $args = @('release', 'download')
+            if ($tag) { $args += $tag }
+            $args += @('--repo', $Repo, '--pattern', $Asset, '--dir', $dir, '--clobber')
+            & gh @args
+            $downloaded = Join-Path $dir $Asset
+            if ($LASTEXITCODE -eq 0 -and (Test-Path $downloaded)) {
+                if ($downloaded -ne $Destination) { Move-Item -Path $downloaded -Destination $Destination -Force }
+                $sum = $null
+                $sumArgs = @('release', 'download')
+                if ($tag) { $sumArgs += $tag }
+                $sumArgs += @('--repo', $Repo, '--pattern', "$Asset.sha256", '--dir', $dir, '--clobber')
+                & gh @sumArgs *> $null
+                $sumFile = Join-Path $dir "$Asset.sha256"
+                if ($LASTEXITCODE -eq 0 -and (Test-Path $sumFile)) {
+                    $sum = (Get-Content $sumFile -Raw).Trim().Split(' ')[0]
+                    Remove-Item $sumFile -Force -ErrorAction SilentlyContinue
+                }
+                Test-Sha256 -File $Destination -Expected $sum
+                return
+            }
+            Write-Warn 'gh не смог скачать архив — пробую прямую ссылку'
+        }
+    }
 
     $base = if ($Version -eq 'latest') {
         "https://github.com/$Repo/releases/latest/download"
     } else {
-        $tag = if ($Version.StartsWith('v')) { $Version } else { "v$Version" }
         "https://github.com/$Repo/releases/download/$tag"
     }
     $url = "$base/$Asset"
     Write-Step "Скачиваю $url"
-    Invoke-WebRequest -Uri $url -OutFile $Destination -UseBasicParsing
+    try {
+        Invoke-WebRequest -Uri $url -OutFile $Destination -UseBasicParsing -ErrorAction Stop
+    } catch {
+        throw "Не удалось скачать $url. Для приватного репозитория выполните gh auth login или задайте -Version с gh в PATH. $($_.Exception.Message)"
+    }
 
     # Контрольная сумма необязательна: если релиз её выложил — сверяем.
     $sum = $null
     try {
-        $sum = (Invoke-WebRequest -Uri "$base/$Asset.sha256" -UseBasicParsing -ErrorAction Stop).Content.Trim().Split(' ')[0]
+        $raw = (Invoke-WebRequest -Uri "$base/$Asset.sha256" -UseBasicParsing -ErrorAction Stop).Content
+        # Octet-stream приходит байтами, текст — строкой.
+        if ($raw -is [byte[]]) { $raw = [System.Text.Encoding]::UTF8.GetString($raw) }
+        $sum = $raw.Trim().Split(' ')[0]
     } catch {
         Write-Warn 'Контрольной суммы в релизе нет — пропускаю проверку'
     }
-    if ($sum) {
-        $actual = (Get-FileHash -Path $Destination -Algorithm SHA256).Hash.ToLower()
-        if ($actual -ne $sum.ToLower()) { throw "SHA256 не совпал: ожидался $sum, получен $actual" }
-        Write-Ok 'Контрольная сумма SHA256 совпала'
-    }
+    Test-Sha256 -File $Destination -Expected $sum
 }
 
 function Install-FromZip {
