@@ -244,6 +244,12 @@ enum McpCmd {
         #[arg(long)]
         persistent: bool,
     },
+    /// Демон stdio-сервера (служебная команда)
+    #[command(name = "_daemon", hide = true)]
+    Daemon {
+        /// Имя сервера
+        name: String,
+    },
     /// Удалить сервер из mcp.json
     Remove {
         /// Имя сервера
@@ -359,6 +365,7 @@ fn main() {
                     persistent,
                 } => mcp_add(name, url.as_deref(), command, *persistent),
                 McpCmd::Remove { name } => mcp_remove(name),
+                McpCmd::Daemon { name } => daemon_serve(name),
                 McpCmd::Tools { server, tool } => mcp_tools(server, tool.as_deref()),
                 McpCmd::Resources { server } => mcp_resources(server),
                 McpCmd::Prompts { server } => mcp_prompts(server),
@@ -863,6 +870,10 @@ fn mcp_notify(server: &McpServer, method: &str) -> Result<(), String> {
 }
 
 fn mcp_stdio_request(server: &McpServer, method: &str, params: Value) -> Result<Value, String> {
+    // persistent: сервер живёт в демоне, вызов идёт по loopback.
+    if server.persistent {
+        return daemon_request(server, method, params);
+    }
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Command, Stdio};
     let command = server
@@ -2725,6 +2736,232 @@ fn stats_command(json: bool) {
     println!("input: {input}");
     println!("output: {output}");
     println!("total: {}", input.saturating_add(output));
+}
+
+// ---- persistent stdio daemon -------------------------------------------------
+
+/// Сколько демон живёт без запросов.
+const MCP_DAEMON_IDLE: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Файл состояния демона: порт и токен.
+fn daemon_state_path(name: &str) -> std::path::PathBuf {
+    let safe: String = name
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
+        .collect();
+    fh_store::home()
+        .join(".state")
+        .join(format!("mcp-{safe}.json"))
+}
+
+fn read_daemon_state(path: &std::path::Path) -> Option<(u16, String)> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let value: Value = serde_json::from_str(&text).ok()?;
+    let port = u16::try_from(value.get("port")?.as_u64()?).ok()?;
+    let token = value.get("token")?.as_str()?.to_string();
+    Some((port, token))
+}
+
+/// Запустить демон отдельным процессом без окна.
+fn start_daemon(name: &str) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|err| err.to_string())?;
+    let mut command = std::process::Command::new(exe);
+    command
+        .args(["mcp", "_daemon", name])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    command
+        .spawn()
+        .map_err(|err| format!("MCP daemon: {err}"))?;
+    Ok(())
+}
+
+/// Запрос через демон: поднять, если нужно, и обменяться строкой JSON.
+fn daemon_request(server: &McpServer, method: &str, params: Value) -> Result<Value, String> {
+    let path = daemon_state_path(&server.name);
+    let mut state = read_daemon_state(&path);
+    if state.is_none() {
+        start_daemon(&server.name)?;
+        for _ in 0..50 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            state = read_daemon_state(&path);
+            if state.is_some() {
+                break;
+            }
+        }
+    }
+    let (port, token) = state.ok_or_else(|| "MCP daemon: не удалось запустить".to_string())?;
+    use std::io::{BufRead, BufReader, Write};
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))
+        .map_err(|err| format!("MCP daemon: {err}"))?;
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(120)));
+    let request = json!({ "token": token, "method": method, "params": params });
+    writeln!(stream, "{request}").map_err(|err| err.to_string())?;
+    stream.flush().map_err(|err| err.to_string())?;
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader.read_line(&mut line).map_err(|err| err.to_string())?;
+    serde_json::from_str(&line).map_err(|err| format!("MCP daemon: {err}"))
+}
+
+/// Демон: держит stdio-сервер живым и отвечает по loopback.
+fn daemon_serve(name: &str) -> i32 {
+    let server = match find_mcp(name) {
+        Ok(server) => server,
+        Err(err) => {
+            eprintln!("{err}");
+            return 1;
+        }
+    };
+    let Some(program) = server.command.clone() else {
+        eprintln!("MCP daemon: нужен stdio-сервер (command)");
+        return 2;
+    };
+    let mut child = match std::process::Command::new(&program)
+        .args(&server.args)
+        .envs(
+            server
+                .env
+                .iter()
+                .map(|(key, value)| (key.clone(), expand_env(value))),
+        )
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(err) => {
+            eprintln!("MCP daemon: {program}: {err}");
+            return 1;
+        }
+    };
+    let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        eprintln!("MCP daemon: нет потоков сервера");
+        return 1;
+    };
+    use std::io::BufRead;
+    let mut reader = std::io::BufReader::new(stdout).lines();
+    let mut next_id = 0u64;
+    let send = |stdin: &mut std::process::ChildStdin, id: u64, method: &str, params: &Value| {
+        use std::io::Write;
+        let value = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        writeln!(stdin, "{value}")?;
+        stdin.flush()
+    };
+    let read_id = |reader: &mut std::io::Lines<std::io::BufReader<std::process::ChildStdout>>,
+                   id: u64|
+     -> Option<Value> {
+        loop {
+            let line = reader.next()?.ok()?;
+            let value: Value = serde_json::from_str(&line).ok()?;
+            if value.get("id").and_then(Value::as_u64) == Some(id) {
+                return Some(value);
+            }
+        }
+    };
+    let hello = json!({
+        "protocolVersion": MCP_PROTOCOL_VERSION,
+        "capabilities": {},
+        "clientInfo": { "name": "fh", "version": fh_core::VERSION }
+    });
+    if send(&mut stdin, next_id, "initialize", &hello).is_err()
+        || read_id(&mut reader, next_id).is_none()
+    {
+        eprintln!("MCP daemon: сервер не ответил на initialize");
+        return 1;
+    }
+    {
+        use std::io::Write;
+        let note = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+        let _ = writeln!(stdin, "{note}");
+        let _ = stdin.flush();
+    }
+    next_id += 1;
+
+    let listener = match std::net::TcpListener::bind(("127.0.0.1", 0)) {
+        Ok(listener) => listener,
+        Err(err) => {
+            eprintln!("MCP daemon: {err}");
+            return 1;
+        }
+    };
+    let port = match listener.local_addr() {
+        Ok(addr) => addr.port(),
+        Err(_) => return 1,
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos() as u64)
+        .unwrap_or(0);
+    let token = format!(
+        "{:016x}",
+        now ^ (std::process::id() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+    );
+    let state_path = daemon_state_path(name);
+    if let Some(parent) = state_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let state = json!({ "port": port, "token": token, "pid": std::process::id() });
+    if let Err(err) = fh_store::atomic_write(&state_path, state.to_string().as_bytes()) {
+        eprintln!("MCP daemon: {err}");
+        return 1;
+    }
+    let _ = listener.set_nonblocking(true);
+
+    let mut last = std::time::Instant::now();
+    loop {
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                use std::io::{BufRead, BufReader, Write};
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                let mut request = String::new();
+                let ok = BufReader::new(&stream).read_line(&mut request).is_ok();
+                if !ok {
+                    continue;
+                }
+                let parsed: Value = match serde_json::from_str(&request) {
+                    Ok(value) => value,
+                    Err(_) => continue,
+                };
+                if parsed.get("token").and_then(Value::as_str) != Some(token.as_str()) {
+                    let _ = writeln!(&stream, "{}", json!({ "error": "unauthorized" }));
+                    continue;
+                }
+                last = std::time::Instant::now();
+                let method = parsed
+                    .get("method")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let params = parsed.get("params").cloned().unwrap_or_else(|| json!({}));
+                next_id += 1;
+                let response = match send(&mut stdin, next_id, &method, &params) {
+                    Err(err) => json!({ "error": err.to_string() }),
+                    Ok(()) => read_id(&mut reader, next_id)
+                        .unwrap_or_else(|| json!({ "error": "сервер закрыл поток" })),
+                };
+                let _ = writeln!(&mut stream, "{response}");
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                if last.elapsed() >= MCP_DAEMON_IDLE {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(_) => break,
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_file(&state_path);
+    0
 }
 
 #[cfg(test)]
