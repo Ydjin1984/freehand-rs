@@ -7,6 +7,7 @@ mod compaction;
 mod context;
 mod events;
 mod message;
+pub mod progress;
 
 pub use compaction::{
     settings as compaction_settings, threshold as compaction_threshold,
