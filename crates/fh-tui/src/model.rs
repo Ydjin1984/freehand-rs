@@ -382,6 +382,26 @@ impl Menu {
     }
 }
 
+/// Обновление из GitHub: что делает `/update`.
+#[derive(Debug, Clone, Default)]
+pub struct UpdateState {
+    /// Скачивание и распаковка идут.
+    pub running: bool,
+    /// Версия, которую скачали.
+    pub version: Option<String>,
+    /// Каталог с новыми бинарями.
+    pub dir: Option<PathBuf>,
+    /// Ошибка обновления.
+    pub error: Option<String>,
+}
+
+impl UpdateState {
+    /// Показывать ли модальное окно с вопросом о перезагрузке.
+    pub fn show(&self) -> bool {
+        !self.running && (self.version.is_some() || self.error.is_some())
+    }
+}
+
 /// Состояние интерфейса.
 #[derive(Debug)]
 pub struct App {
@@ -455,6 +475,16 @@ pub struct App {
     pub mcp: Vec<String>,
     /// Skills, которые видит модель.
     pub skills: Vec<String>,
+    /// Пути SKILL.md: их находит поиск по `@`.
+    pub skill_paths: Vec<String>,
+    /// Версия программы для правого угла статусной строки.
+    pub version: String,
+    /// Скорость генерации в токенах в секунду за текущий прогон.
+    pub tokens_per_sec: Option<f64>,
+    /// Начало прогона — от него считается скорость.
+    pub turn_started: Option<Instant>,
+    /// Обновление из GitHub: идёт, готово или ошибка.
+    pub update: Option<UpdateState>,
     /// Захват мыши включён.
     pub mouse: bool,
     /// Каталог текущей сессии.
@@ -542,6 +572,11 @@ impl App {
             feed_y: 0,
             mcp: Vec::new(),
             skills: Vec::new(),
+            skill_paths: Vec::new(),
+            version: fh_core::VERSION.to_string(),
+            tokens_per_sec: None,
+            turn_started: None,
+            update: None,
             mouse: true,
             session_dir: PathBuf::new(),
             session: None,
@@ -582,6 +617,8 @@ impl App {
         self.turn_output = 0;
         self.turn_cached = 0;
         self.turn_cost = 0.0;
+        self.turn_started = Some(Instant::now());
+        self.tokens_per_sec = None;
         self.images.clear();
         self.menu = None;
         self.pasted_lines = None;
@@ -846,6 +883,13 @@ impl App {
             let cost = pricing.cost(input, output, cached);
             self.turn_cost += cost;
             self.total_cost += cost;
+        }
+        // Скорость: токены ответа, пришедшие за время прогона.
+        if let Some(started) = self.turn_started {
+            let seconds = started.elapsed().as_secs_f64();
+            if seconds >= 0.05 && self.turn_output > 0 {
+                self.tokens_per_sec = Some(self.turn_output as f64 / seconds);
+            }
         }
     }
 

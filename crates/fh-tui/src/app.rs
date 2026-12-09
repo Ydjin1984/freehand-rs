@@ -19,7 +19,7 @@ use futures_util::StreamExt;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::model::{App, EffortMenu, FileMenu, Menu, MenuItem, ModelMenu, Theme};
+use crate::model::{App, EffortMenu, FileMenu, Menu, MenuItem, ModelMenu, Theme, UpdateState};
 use crate::render::render;
 
 /// Настройки запуска TUI.
@@ -67,6 +67,7 @@ enum UiEvent {
         share: bool,
     },
     Done(Result<String, String>),
+    UpdateDone(Result<(String, PathBuf), String>),
 }
 
 /// Запустить TUI до выхода.
@@ -114,14 +115,16 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
         .into_iter()
         .map(|(_, _, model)| model.id.clone())
         .collect();
-    app.skills = fh_core::skill_list(
+    let skills = fh_core::skill_list(
         &cwd,
         &fh_store::home(),
         app.trust == fh_store::Trust::Always,
-    )
-    .into_iter()
-    .map(|(name, _, _)| name)
-    .collect();
+    );
+    app.skills = skills.iter().map(|(name, _, _)| name.clone()).collect();
+    app.skill_paths = skills
+        .iter()
+        .map(|(_, _, path)| path.display().to_string())
+        .collect();
     let (tx, mut rx) = mpsc::unbounded_channel::<UiEvent>();
     let mut events = EventStream::new();
     let mut tick = tokio::time::interval(Duration::from_millis(50));
@@ -141,6 +144,8 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
                     Some(Ok(TermEvent::Key(key))) if key.kind != KeyEventKind::Release => {
                         match handle_key(&mut app, key) {
                             Action::Quit => quit = true,
+                            Action::Update => start_update(&mut app, &tx),
+                            Action::Restart => restart_harness(&app),
                             Action::Submit => {
                                 let prompt = app.input.text();
                                 if !prompt.trim().is_empty() {
@@ -350,6 +355,22 @@ fn apply(app: &mut App, event: UiEvent, options: &TuiOptions) {
             output_tokens,
             cached_tokens,
         } => app.add_usage(input_tokens, output_tokens, cached_tokens),
+        UiEvent::UpdateDone(result) => {
+            app.update = Some(match result {
+                Ok((version, dir)) => UpdateState {
+                    running: false,
+                    version: Some(version),
+                    dir: Some(dir),
+                    error: None,
+                },
+                Err(error) => UpdateState {
+                    running: false,
+                    version: None,
+                    dir: None,
+                    error: Some(error),
+                },
+            });
+        }
         UiEvent::ShellDone { output, share } => {
             if share {
                 app.shared_output = Some(output.clone());
@@ -371,6 +392,8 @@ fn apply(app: &mut App, event: UiEvent, options: &TuiOptions) {
 enum Action {
     None,
     Quit,
+    Update,
+    Restart,
     Submit,
     Queue,
     Cancel,
@@ -389,6 +412,20 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let alt = key.modifiers.contains(KeyModifiers::ALT);
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+    // Вопрос «перезагрузить?» перекрывает всё остальное.
+    if app.update.as_ref().is_some_and(UpdateState::show) {
+        if key.code == KeyCode::Char('c') && ctrl {
+            return Action::Quit;
+        }
+        return match key.code {
+            KeyCode::Enter => Action::Restart,
+            KeyCode::Esc => {
+                app.update = None;
+                Action::None
+            }
+            _ => Action::None,
+        };
+    }
     if app.show_help {
         app.show_help = false;
         if key.code == KeyCode::Char('c') && ctrl {
@@ -940,7 +977,10 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
                     || app.input.text().ends_with('\n')) =>
         {
             app.input.push('@');
-            app.file_menu = Some(FileMenu::new(collect_files(&app.cwd, 300)));
+            // Сначала файлы проекта, затем скиллы: поиск по `@` находит и их.
+            let mut items = collect_files(&app.cwd, 300);
+            items.extend(app.skill_paths.iter().cloned());
+            app.file_menu = Some(FileMenu::new(items));
             Action::None
         }
         KeyCode::Char('/') if !ctrl && !alt && app.input.is_empty() => {
@@ -1172,6 +1212,98 @@ fn menu_items(lang: Lang) -> Vec<MenuItem> {
         .collect()
 }
 
+/// Оболочка PowerShell, которая есть на машине.
+fn powershell() -> &'static str {
+    let ok = std::process::Command::new("pwsh")
+        .args(["-NoProfile", "-Command", "exit 0"])
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false);
+    if ok {
+        "pwsh"
+    } else {
+        "powershell"
+    }
+}
+
+/// Скачать последний релиз и распаковать рядом с временным каталогом.
+fn download_update() -> Result<(String, PathBuf), String> {
+    let dir = std::env::temp_dir().join(format!("freehand-update-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+
+    let zip = dir.join("free-windows-x86_64.zip");
+    let url =
+        "https://github.com/Ydjin1984/freehand-rs/releases/latest/download/free-windows-x86_64.zip";
+    let script = format!(
+        "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri '{url}' -OutFile '{zip}' -UseBasicParsing; Expand-Archive -Path '{zip}' -DestinationPath '{dir}' -Force",
+        url = url,
+        zip = zip.display(),
+        dir = dir.display()
+    );
+    let status = std::process::Command::new(powershell())
+        .args(["-NoProfile", "-Command", &script])
+        .status()
+        .map_err(|err| format!("PowerShell: {err}"))?;
+    if !status.success() {
+        return Err("не удалось скачать последний релиз".to_string());
+    }
+
+    let exe = dir.join("free.exe");
+    if !exe.is_file() {
+        return Err("в архиве нет free.exe".to_string());
+    }
+    let output = std::process::Command::new(&exe)
+        .arg("--version")
+        .output()
+        .map_err(|err| err.to_string())?;
+    let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if version.is_empty() {
+        return Err("скачанный free.exe не отвечает версией".to_string());
+    }
+    Ok((version, dir))
+}
+
+fn start_update(app: &mut App, tx: &mpsc::UnboundedSender<UiEvent>) {
+    app.update = Some(UpdateState {
+        running: true,
+        ..UpdateState::default()
+    });
+    let tx = tx.clone();
+    std::thread::spawn(move || {
+        let result = download_update();
+        let _ = tx.send(UiEvent::UpdateDone(result));
+    });
+}
+
+/// Подменить бинари после выхода: запущенный .exe на Windows иначе не перезаписать.
+fn restart_harness(app: &App) {
+    let Some(update) = &app.update else {
+        return;
+    };
+    let Some(dir) = &update.dir else {
+        return;
+    };
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("free.exe"));
+    let bin = exe
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let bat = std::env::temp_dir().join("freehand-restart.bat");
+    let script = format!(
+        "@echo off\r\ntimeout /t 2 /nobreak >nul\r\ncopy /y \"{new}\\free.exe\" \"{bin}\\free.exe\" >nul\r\ncopy /y \"{new}\\fh.exe\" \"{bin}\\fh.exe\" >nul\r\nstart \"\" \"{bin}\\free.exe\"\r\ndel \"%~f0\"\r\n",
+        new = dir.display(),
+        bin = bin.display()
+    );
+    if std::fs::write(&bat, script).is_err() {
+        return;
+    }
+    let _ = std::process::Command::new("cmd")
+        .args(["/c", "start", "", "/b", &bat.to_string_lossy()])
+        .spawn();
+    std::process::exit(0);
+}
+
 fn copy_text(text: &str) -> bool {
     std::process::Command::new("powershell")
         .args([
@@ -1210,6 +1342,9 @@ fn slash_command(app: &mut App) -> Action {
     };
     app.input.clear();
     let command = command.trim();
+    if command == "update" {
+        return Action::Update;
+    }
     if command == "elevate" {
         return Action::Elevate;
     }

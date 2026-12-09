@@ -185,6 +185,8 @@ fn project_instructions(cwd: &Path) -> Vec<(PathBuf, String)> {
 /// Где искать skills: сначала личные, затем (в доверенной папке) проектные.
 fn skill_dirs(cwd: &Path, home: &Path, project: bool) -> Vec<PathBuf> {
     let mut dirs = vec![home.join("skills")];
+    // Установщики скиллов (Claude Code и общие) кладут их в домашние каталоги агентов.
+    dirs.extend(agent_skill_dirs());
     if project {
         let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
         let mut bases: Vec<PathBuf> = Vec::new();
@@ -198,6 +200,26 @@ fn skill_dirs(cwd: &Path, home: &Path, project: bool) -> Vec<PathBuf> {
         }
     }
     dirs
+}
+
+/// Скиллы из домашних каталогов установщиков; переменная FREEHAND_NO_AGENT_SKILLS их отключает.
+fn agent_skill_dirs() -> Vec<PathBuf> {
+    if std::env::var_os("FREEHAND_NO_AGENT_SKILLS").is_some() {
+        return Vec::new();
+    }
+    let Some(user) = user_home() else {
+        return Vec::new();
+    };
+    vec![
+        user.join(".claude").join("skills"),
+        user.join(".agents").join("skills"),
+    ]
+}
+
+fn user_home() -> Option<std::path::PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(std::path::PathBuf::from)
 }
 
 fn skills(cwd: &Path, home: &Path, project: bool) -> Vec<Skill> {
@@ -438,6 +460,8 @@ mod tests {
 
     #[test]
     fn mcp_note_lists_servers() {
+        // На машине разработчика в ~/.claude/skills есть скиллы: проверяем блок без них.
+        std::env::set_var("FREEHAND_NO_AGENT_SKILLS", "1");
         let dir = temp("mcp-note");
         let block = context_block(&dir, &dir, false, &["context7".to_string()]);
         assert!(block.contains("<mcp_servers>"));

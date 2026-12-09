@@ -217,6 +217,48 @@ pub fn render_at(frame: &mut Frame, app: &mut App, theme: Theme, now: Instant) {
         let block = Block::default().borders(Borders::ALL).title(title);
         frame.render_widget(Paragraph::new(lines).block(block), popup);
     }
+
+    if let Some(update) = &app.update {
+        let width = area.width.saturating_sub(4).clamp(20, 66);
+        let height = 6u16.min(area.height);
+        let popup = Rect {
+            x: area.x + (area.width.saturating_sub(width)) / 2,
+            y: area.y + (area.height.saturating_sub(height)) / 2,
+            width,
+            height,
+        };
+        frame.render_widget(Clear, popup);
+        let mut lines: Vec<Line> = Vec::new();
+        if update.running {
+            lines.push(Line::from(tr(app.lang, "tui.update.running").to_string()));
+        } else if let Some(error) = &update.error {
+            lines.push(Line::from(tr(app.lang, "tui.update.failed").to_string()));
+            lines.push(Line::from(Span::styled(
+                error.clone(),
+                extra(theme, Color::Red),
+            )));
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                tr(app.lang, "tui.update.close").to_string(),
+                dim(theme),
+            )));
+        } else if let Some(version) = &update.version {
+            lines.push(Line::from(format!(
+                "{}: {version}",
+                tr(app.lang, "tui.update.installed")
+            )));
+            lines.push(Line::from(tr(app.lang, "tui.update.restart").to_string()));
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                tr(app.lang, "tui.update.choice").to_string(),
+                dim(theme),
+            )));
+        }
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title(tr(app.lang, "tui.update.title"));
+        frame.render_widget(Paragraph::new(lines).block(block), popup);
+    }
 }
 
 fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
@@ -333,7 +375,14 @@ fn status_line(app: &App, theme: Theme, width: usize, now: Instant) -> Line<'sta
     let percent = app.context_percent();
     let percent_text = percent_text(percent, theme);
     let label = tr(app.lang, "tui.context");
-    let fixed = width_of(label) + 1 + 1 + width_of(&percent_text);
+    // Версия и скорость — в правом краю, после шкалы контекста.
+    let version = format!("  v{}", app.version);
+    let speed = app
+        .tokens_per_sec
+        .map(|speed| format!("  {speed:.0} tok/s"))
+        .unwrap_or_default();
+    let fixed =
+        width_of(label) + 1 + 1 + width_of(&percent_text) + width_of(&version) + width_of(&speed);
     let cells = width
         .saturating_sub(width_of(&model))
         .saturating_sub(fixed)
@@ -369,6 +418,8 @@ fn status_line(app: &App, theme: Theme, width: usize, now: Instant) -> Line<'sta
     };
     let right_width = width_of(&cost)
         + width_of(mode)
+        + width_of(&version)
+        + width_of(&speed)
         + width_of(label)
         + 1
         + width_of(&bar)
@@ -418,6 +469,8 @@ fn status_line(app: &App, theme: Theme, width: usize, now: Instant) -> Line<'sta
     }
     spans.push(Span::raw(" "));
     spans.push(Span::styled(percent_text, percent_style));
+    spans.push(Span::styled(version, dim(theme)));
+    spans.push(Span::styled(speed, dim(theme)));
     Line::from(spans)
 }
 

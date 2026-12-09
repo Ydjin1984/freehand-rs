@@ -495,8 +495,43 @@ pub const CATALOG: &[Entry] = &[
     },
     Entry {
         key: "tui.menu",
-        ru: "model — сменить модель\neffort — уровень reasoning\nthinking — режим thinking\ntheme — тема оформления\nresume — продолжить сессию\ninit — создать AGENTS.md\nreview — ревью изменений\ncontext — открыть контекст в редакторе\nskills — skills этой папки\ndiff — изменения файлов\nundo — отменить ход\ncopy — скопировать последний ответ\nfork — ветка сессии\nvim — vim-режим\nmouse — захват мыши\nexport — экспорт сессии\nstatus — модель, доверие, контекст\nusage — расход токенов\nnew — новая сессия\nrename — переименовать сессию\nmcp — MCP-серверы\nlogin — вход\nlogout — выход из аккаунта\nhelp — справка\nquit — выход",
-        en: "model — switch model\neffort — reasoning level\nthinking — thinking mode\ntheme — color theme\nresume — resume a session\ninit — write AGENTS.md\nreview — review changes\ncontext — edit the context\nskills — skills in this folder\ndiff — changed files\nundo — undo a turn\ncopy — copy the last reply\nfork — fork the session\nvim — vim mode\nmouse — mouse capture\nexport — export the session\nstatus — model, trust, context\nusage — token usage\nnew — new session\nrename — rename session\nmcp — MCP servers\nlogin — sign in\nlogout — sign out\nhelp — help\nquit — quit",
+        ru: "model — сменить модель\nupdate — обновить с GitHub\neffort — уровень reasoning\nthinking — режим thinking\ntheme — тема оформления\nresume — продолжить сессию\ninit — создать AGENTS.md\nreview — ревью изменений\ncontext — открыть контекст в редакторе\nskills — skills этой папки\ndiff — изменения файлов\nundo — отменить ход\ncopy — скопировать последний ответ\nfork — ветка сессии\nvim — vim-режим\nmouse — захват мыши\nexport — экспорт сессии\nstatus — модель, доверие, контекст\nusage — расход токенов\nnew — новая сессия\nrename — переименовать сессию\nmcp — MCP-серверы\nlogin — вход\nlogout — выход из аккаунта\nhelp — справка\nquit — выход",
+        en: "model — switch model\nupdate — update from GitHub\neffort — reasoning level\nthinking — thinking mode\ntheme — color theme\nresume — resume a session\ninit — write AGENTS.md\nreview — review changes\ncontext — edit the context\nskills — skills in this folder\ndiff — changed files\nundo — undo a turn\ncopy — copy the last reply\nfork — fork the session\nvim — vim mode\nmouse — mouse capture\nexport — export the session\nstatus — model, trust, context\nusage — token usage\nnew — new session\nrename — rename session\nmcp — MCP servers\nlogin — sign in\nlogout — sign out\nhelp — help\nquit — quit",
+    },
+    Entry {
+        key: "tui.update.title",
+        ru: "Обновление",
+        en: "Update",
+    },
+    Entry {
+        key: "tui.update.running",
+        ru: "Скачиваю последний релиз с GitHub…",
+        en: "Downloading the latest release from GitHub…",
+    },
+    Entry {
+        key: "tui.update.failed",
+        ru: "Обновление не удалось",
+        en: "Update failed",
+    },
+    Entry {
+        key: "tui.update.close",
+        ru: "Esc — закрыть",
+        en: "Esc to close",
+    },
+    Entry {
+        key: "tui.update.installed",
+        ru: "Установлена версия",
+        en: "Installed version",
+    },
+    Entry {
+        key: "tui.update.restart",
+        ru: "Перезагрузить харнес?",
+        en: "Restart the harness?",
+    },
+    Entry {
+        key: "tui.update.choice",
+        ru: "Enter — да, Esc — нет",
+        en: "Enter — yes, Esc — no",
     },
     Entry {
         key: "tui.command.not_implemented",

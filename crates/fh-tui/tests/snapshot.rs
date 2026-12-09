@@ -9,8 +9,17 @@ use fh_tui::{render_at, App, Theme};
 use ratatui::backend::TestBackend;
 use ratatui::Terminal;
 
+/// Версия в статусной строке фиксирована: снимок не должен ломаться с каждым релизом.
+fn fixed(app: App) -> App {
+    let mut app = app;
+    app.version = "1.2.1".to_string();
+    app
+}
+
 fn sample(lang: Lang) -> App {
-    let mut app = App::new(lang, "Kibborg_Flash_v5.7", "D:\\FreeHand_Rust");
+    let mut app = fixed(App::new(lang, "Kibborg_Flash_v5.7", "D:\\FreeHand_Rust"));
+    // Версия в статусной строке зафиксирована: снимок не должен ломаться с каждым релизом.
+    app.version = "1.2.1".to_string();
     app.context_used = Some(330_000);
     app.context_window = Some(1_000_000);
 
@@ -151,6 +160,21 @@ fn check(name: &str, text: &str) {
 }
 
 #[test]
+fn update_modal_asks_to_restart() {
+    let mut app = sample(Lang::Ru);
+    app.update = Some(fh_tui::UpdateState {
+        running: false,
+        version: Some("1.3.0".to_string()),
+        dir: None,
+        error: None,
+    });
+    let text = render_text(&mut app, 100, 24, Theme::default());
+    assert!(text.contains("Перезагрузить харнес?"), "{text}");
+    assert!(text.contains("Установлена версия: 1.3.0"), "{text}");
+    assert!(text.contains("Enter — да, Esc — нет"), "{text}");
+}
+
+#[test]
 fn layout_120_ru() {
     let mut app = sample(Lang::Ru);
     check(
@@ -179,7 +203,7 @@ fn width_160_ru() {
 
 #[test]
 fn expanded_call_shows_full_command() {
-    let mut app = App::new(Lang::Ru, "m", "D:\\work");
+    let mut app = fixed(App::new(Lang::Ru, "m", "D:\\work"));
     app.begin("покажи каталог");
     app.on_event(&Event::TurnStarted { turn_id: 1 });
     app.on_event(&Event::ToolStarted {
@@ -231,7 +255,7 @@ fn markdown_table_and_diagram() {
 │ Команда      │ Статус │
 └──────────────┴────────┘
 ```"#;
-    let mut app = App::new(Lang::Ru, "m", "D:\\work");
+    let mut app = fixed(App::new(Lang::Ru, "m", "D:\\work"));
     app.begin("покажи таблицу");
     app.on_event(&Event::TurnStarted { turn_id: 1 });
     app.on_event(&Event::Text {
@@ -267,12 +291,12 @@ fn ascii_and_no_color() {
 #[test]
 fn context_scale_modes() {
     for (name, used) in [("context_zero", Some(0)), ("context_full", Some(1_000_000))] {
-        let mut app = App::new(Lang::Ru, "model", "D:\\work");
+        let mut app = fixed(App::new(Lang::Ru, "model", "D:\\work"));
         app.context_used = used;
         app.context_window = Some(1_000_000);
         check(name, &render_text(&mut app, 120, 8, Theme::default()));
     }
-    let mut app = App::new(Lang::Ru, "model", "D:\\work");
+    let mut app = fixed(App::new(Lang::Ru, "model", "D:\\work"));
     check(
         "context_unknown",
         &render_text(&mut app, 120, 8, Theme::default()),
@@ -281,7 +305,7 @@ fn context_scale_modes() {
 
 #[test]
 fn output_does_not_steal_focus() {
-    let mut app = App::new(Lang::Ru, "model", "D:\\work");
+    let mut app = fixed(App::new(Lang::Ru, "model", "D:\\work"));
     app.input.insert_str("черновик");
     app.begin("запрос");
     app.on_event(&Event::ToolStarted {
@@ -299,7 +323,7 @@ fn output_does_not_steal_focus() {
 #[test]
 fn line_formats() {
     let now = Instant::now();
-    let mut app = App::new(Lang::Ru, "model", "D:\\work");
+    let mut app = fixed(App::new(Lang::Ru, "model", "D:\\work"));
     app.begin("покажи форматы");
     app.on_event(&Event::TurnStarted { turn_id: 1 });
 
@@ -388,7 +412,7 @@ fn line_formats() {
 
 #[test]
 fn scroll_position_survives_new_output() {
-    let mut app = App::new(Lang::Ru, "model", "D:\\work");
+    let mut app = fixed(App::new(Lang::Ru, "model", "D:\\work"));
     app.begin("длинный запрос");
     for index in 0..10 {
         let call_id = format!("c{index}");
@@ -436,7 +460,7 @@ fn help_overlay() {
 
 #[test]
 fn history_search() {
-    let mut app = App::new(Lang::Ru, "model", "D:\\work");
+    let mut app = fixed(App::new(Lang::Ru, "model", "D:\\work"));
     app.remember("создай note.txt");
     app.remember("проверь процесс");
     assert!(app.search_open());
@@ -463,14 +487,14 @@ fn find_overlay() {
 
 #[test]
 fn input_paths_and_paste_are_collapsed() {
-    let mut app = App::new(Lang::Ru, "model", "D:\\work");
+    let mut app = fixed(App::new(Lang::Ru, "model", "D:\\work"));
     app.input.set("C:\\Users\\lex66\\Pictures\\screenshot.png");
     check(
         "input_path",
         &render_text(&mut app, 100, 10, Theme::default()),
     );
 
-    let mut app = App::new(Lang::Ru, "model", "D:\\work");
+    let mut app = fixed(App::new(Lang::Ru, "model", "D:\\work"));
     app.input.set("первая\nвторая\nтретья");
     app.pasted_lines = Some(3);
     check(
@@ -478,7 +502,7 @@ fn input_paths_and_paste_are_collapsed() {
         &render_text(&mut app, 100, 10, Theme::default()),
     );
 
-    let mut app = App::new(Lang::Ru, "model", "D:\\work");
+    let mut app = fixed(App::new(Lang::Ru, "model", "D:\\work"));
     app.input.set("первая\nвторая\nтретья\nчетвёртая");
     check(
         "input_multiline",
@@ -488,7 +512,7 @@ fn input_paths_and_paste_are_collapsed() {
 
 #[test]
 fn menu_overlay() {
-    let mut app = App::new(Lang::Ru, "model", "D:\\work");
+    let mut app = fixed(App::new(Lang::Ru, "model", "D:\\work"));
     app.input.set("/m");
     app.menu = Some(fh_tui::Menu::new(vec![
         fh_tui::MenuItem {
@@ -508,7 +532,7 @@ fn menu_overlay() {
 
 #[test]
 fn markdown_render() {
-    let mut app = App::new(Lang::Ru, "model", "D:\\work");
+    let mut app = fixed(App::new(Lang::Ru, "model", "D:\\work"));
     app.begin("md");
     app.on_event(&Event::TurnStarted { turn_id: 1 });
     app.on_event(&Event::Result {
