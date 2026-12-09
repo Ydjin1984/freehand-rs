@@ -1270,6 +1270,11 @@ fn mcp_call(name: &str, tool: &str, arguments: Option<&str>) -> i32 {
         },
         None => json!({}),
     };
+    // Аргументы обязаны быть объектом: массив или строка — ошибка с примером.
+    if !arguments.is_object() {
+        eprintln!("MCP: аргументы должны быть JSON-объектом, например '{{\"path\":\"/tmp\"}}'");
+        return 2;
+    }
     if server.command.is_none() {
         if let Err(err) = mcp_initialize(&server) {
             eprintln!("{err}");
