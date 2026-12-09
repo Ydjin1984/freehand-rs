@@ -128,7 +128,6 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut cancel: Option<CancellationToken> = None;
     // Сообщения, дописанные во время прогона: уходят в живой ход.
-    let steering = fh_core::Steering::new();
     let mut quit = false;
 
     while !quit {
@@ -146,7 +145,7 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
                                 let prompt = app.input.text();
                                 if !prompt.trim().is_empty() {
                                     app.input.clear();
-                                    cancel = start_turn(&mut app, &options, &tx, &prompt, &steering);
+                                    cancel = start_turn(&mut app, &options, &tx, &prompt);
                                 }
                             }
                             Action::Queue => {
@@ -155,7 +154,7 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
                                     app.input.clear();
                                     if app.running {
                                         // Живой прогон: текст уходит в ближайший запрос.
-                                        steering.push(prompt.clone());
+                                        app.steering.push(prompt.clone());
                                     } else {
                                         app.queue(&prompt);
                                     }
@@ -188,7 +187,7 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
                                     app.queue(prompt);
                                 } else {
                                     app.input.clear();
-                                    cancel = start_turn(&mut app, &options, &tx, prompt, &steering);
+                                    cancel = start_turn(&mut app, &options, &tx, prompt);
                                 }
                             }
                             Action::Shell => {
@@ -312,7 +311,7 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
                             app.finish(result);
                             if ok {
                                 if let Some(prompt) = app.pop_queued() {
-                                    cancel = start_turn(&mut app, &options, &tx, &prompt, &steering);
+                                    cancel = start_turn(&mut app, &options, &tx, &prompt);
                                 } else {
                                     cancel = None;
                                 }
@@ -855,6 +854,9 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
         }
         KeyCode::Up if app.running && app.input.is_empty() => {
             if let Some(prompt) = app.withdraw_queued() {
+                app.input.set(&prompt);
+            } else if let Some(prompt) = app.steering.take_last() {
+                // Сообщение ещё не забрано прогоном: возвращаем в поле ввода.
                 app.input.set(&prompt);
             }
             Action::None
@@ -1920,7 +1922,6 @@ fn start_turn(
     options: &TuiOptions,
     tx: &mpsc::UnboundedSender<UiEvent>,
     prompt: &str,
-    steering: &fh_core::Steering,
 ) -> Option<CancellationToken> {
     let session = app.session.as_ref().unwrap_or(&options.session);
     let messages = match session.load_messages() {
@@ -1957,7 +1958,7 @@ fn start_turn(
         // Интерактивная сессия: модели говорят, что ответ без вызова завершает ход.
         system_prompt: format!("{}{}", fh_core::SYSTEM_PROMPT, fh_core::INTERACTIVE_NOTE),
         progress_updates: true,
-        steering: Some(steering.clone()),
+        steering: Some(app.steering.clone()),
         transcript_path,
         initial_messages: messages,
         workdir: workdir.clone(),

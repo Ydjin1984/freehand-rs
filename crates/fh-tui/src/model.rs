@@ -487,6 +487,8 @@ pub struct App {
     pub note: Option<String>,
     /// Сообщения, отправленные во время хода.
     pub queued: VecDeque<String>,
+    /// Очередь сообщений, доставляемых в живой прогон.
+    pub steering: fh_core::Steering,
     /// Открыта справка по клавишам.
     pub show_help: bool,
     /// Поиск по истории.
@@ -509,6 +511,7 @@ impl App {
             cwd: cwd.into(),
             shell: "pwsh".to_string(),
             branches: Vec::new(),
+            steering: fh_core::Steering::new(),
             input: Input::default(),
             scroll: 0,
             follow: true,
