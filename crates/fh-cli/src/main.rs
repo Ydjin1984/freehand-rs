@@ -719,7 +719,7 @@ fn mcp_stdio_request(server: &McpServer, method: &str, params: Value) -> Result<
         .envs(&server.env)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|err| format!("MCP stdio spawn {command}: {err}"))?;
     let mut stdin = child.stdin.take().ok_or_else(|| "MCP: stdin".to_string())?;
@@ -728,6 +728,7 @@ fn mcp_stdio_request(server: &McpServer, method: &str, params: Value) -> Result<
         .take()
         .ok_or_else(|| "MCP: stdout".to_string())?;
     let mut reader = BufReader::new(stdout).lines();
+    let mut stderr = child.stderr.take();
 
     let send = |stdin: &mut std::process::ChildStdin, value: &Value| -> Result<(), String> {
         let text = serde_json::to_string(value).map_err(|err| err.to_string())?;
@@ -779,7 +780,19 @@ fn mcp_stdio_request(server: &McpServer, method: &str, params: Value) -> Result<
     let value = read_id(&mut reader, 2);
     let _ = child.kill();
     let _ = child.wait();
-    value
+    // Диагностика сервера: последние 40 строк stderr прикладываем к ошибке.
+    let said = stderr.take().map_or_else(String::new, |mut pipe| {
+        use std::io::Read;
+        let mut text = String::new();
+        let _ = pipe.read_to_string(&mut text);
+        let lines: Vec<&str> = text.lines().collect();
+        lines[lines.len().saturating_sub(40)..].join("\n")
+    });
+    match value {
+        Ok(value) => Ok(value),
+        Err(err) if said.trim().is_empty() => Err(err),
+        Err(err) => Err(format!("{err}; it said: {}", said.trim())),
+    }
 }
 
 fn mcp_initialize(server: &McpServer) -> Result<(), String> {
