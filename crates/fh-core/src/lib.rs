@@ -303,6 +303,23 @@ impl Steering {
         }
     }
 
+    /// Снять конкретное сообщение (если его ещё не забрали).
+    pub fn remove(&self, text: &str) -> bool {
+        if let Ok(mut queue) = self.queue.lock() {
+            if let Some(index) = queue.iter().position(|item| item == text) {
+                queue.remove(index);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Забрать последнее сообщение (человек передумал).
+    #[must_use]
+    pub fn take_last(&self) -> Option<String> {
+        self.queue.lock().ok()?.pop()
+    }
+
     /// Забрать все накопившиеся сообщения.
     #[must_use]
     pub fn drain(&self) -> Vec<String> {
@@ -1809,5 +1826,39 @@ shown to them; their next message continues the session.\n"
             SYSTEM_PROMPT.contains("Tool: shell"),
             "промпт называет фактическую оболочку"
         );
+    }
+}
+
+#[cfg(test)]
+mod steering_tests {
+    use super::*;
+
+    #[test]
+    fn messages_are_drained_in_order() {
+        let steering = Steering::new();
+        steering.push("первое");
+        steering.push("второе");
+        assert_eq!(steering.drain(), vec!["первое", "второе"]);
+        assert!(steering.drain().is_empty(), "очередь пуста");
+    }
+
+    #[test]
+    fn a_specific_message_can_be_withdrawn() {
+        let steering = Steering::new();
+        steering.push("оставить");
+        steering.push("снять");
+        assert!(steering.remove("снять"), "сообщение найдено");
+        assert!(!steering.remove("снять"), "второй раз его уже нет");
+        assert_eq!(steering.drain(), vec!["оставить"]);
+    }
+
+    #[test]
+    fn the_last_message_can_be_taken_back() {
+        let steering = Steering::new();
+        steering.push("первое");
+        steering.push("второе");
+        assert_eq!(steering.take_last().as_deref(), Some("второе"));
+        assert_eq!(steering.drain(), vec!["первое"]);
+        assert_eq!(steering.take_last(), None, "пустая очередь");
     }
 }
