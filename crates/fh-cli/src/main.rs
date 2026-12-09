@@ -1089,9 +1089,22 @@ fn mcp_tools(name: &str, tool: Option<&str>) -> i32 {
         }
         return 0;
     }
+    if tools.is_empty() {
+        println!("{name} offers no tools.");
+        return 0;
+    }
     for item in tools {
         let name = item["name"].as_str().unwrap_or("?");
-        let description = item["description"].as_str().unwrap_or("");
+        // Как в оригинале: в списке — первая строка описания, не длиннее 160 символов.
+        let description = item["description"]
+            .as_str()
+            .unwrap_or("")
+            .lines()
+            .next()
+            .unwrap_or("")
+            .chars()
+            .take(160)
+            .collect::<String>();
         println!("{name}  {description}");
     }
     0
