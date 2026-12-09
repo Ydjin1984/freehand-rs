@@ -1028,7 +1028,20 @@ fn mcp_prompt(name: &str, prompt: &str, arguments: Option<&str>) -> i32 {
             return 1;
         }
     };
-    let arguments: Value = match arguments {
+    // - читает JSON-аргументы из stdin, как в оригинале.
+    let from_stdin = match arguments {
+        Some("-") => {
+            use std::io::Read;
+            let mut text = String::new();
+            if let Err(err) = std::io::stdin().read_to_string(&mut text) {
+                eprintln!("stdin: {err}");
+                return 1;
+            }
+            Some(text)
+        }
+        _ => None,
+    };
+    let arguments: Value = match from_stdin.as_deref().or(arguments) {
         Some(text) => match serde_json::from_str(text) {
             Ok(value) => value,
             Err(err) => {
@@ -1223,7 +1236,20 @@ fn mcp_call(name: &str, tool: &str, arguments: Option<&str>) -> i32 {
             return 1;
         }
     };
-    let arguments: Value = match arguments {
+    // - читает JSON-аргументы из stdin, как в оригинале.
+    let from_stdin = match arguments {
+        Some("-") => {
+            use std::io::Read;
+            let mut text = String::new();
+            if let Err(err) = std::io::stdin().read_to_string(&mut text) {
+                eprintln!("stdin: {err}");
+                return 1;
+            }
+            Some(text)
+        }
+        _ => None,
+    };
+    let arguments: Value = match from_stdin.as_deref().or(arguments) {
         Some(text) => match serde_json::from_str(text) {
             Ok(value) => value,
             Err(err) => {
