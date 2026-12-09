@@ -147,7 +147,7 @@
 | Пары вызовов при возобновлении | `repair_tool_pairs`: вызов без результата закрывается `NO_RESULT` сразу после сообщения ассистента, модели добавляется нота | порт `repair_tool_pairs` + 4 юнит-теста |
 | Правка транскрипта | `load_transcript_if_edited`: читает файл до своей записи, принимает и `{"items": …}`, и массив, дописывает хвост текущего хода, модели — нота `(N -> M items…)` | то же + защита системного промпта, если правка его выбросила |
 | изображения: CLI `--image` и TUI `Ctrl-V` | живой запрос: `type=text`, `type=image_url` |
-| MCP HTTP: `tools`/`call` + `<mcp_servers>`-нота | живой `context7`: `resolve-library-id` вернул `/tokio-rs/tokio` |
+| MCP HTTP: `tools`/`call` + `<mcp_servers>`-нота | живой `context7`: `resolve-library-id` вернул `/tokio-rs/tokio` |`n| MCP-рукопожатие | версия протокола `2025-06-18`, `notifications/initialized` на обоих транспортах, заголовок `MCP-Protocol-Version` | `fh mcp`: то же; нет `Mcp-Session-Id` и пагинации `tools/list` |
 | TUI UX: меню `/`, mouse scroll, клики по файлам, Shift+Enter, Ctrl-V text/image | снимки `menu_overlay`, `input_path`, `input_paste`; живой ввод |
 | Markdown-рендер ответов | снимок `markdown_render`: заголовки, **жирный**, `код`, блоки, списки, цитаты, правила |
 

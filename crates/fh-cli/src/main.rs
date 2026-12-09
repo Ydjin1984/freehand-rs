@@ -573,7 +573,15 @@ fn parse_mcp_body(text: &str) -> Result<Value, String> {
     serde_json::from_str(payload).map_err(|err| format!("MCP JSON: {err}"))
 }
 
-fn mcp_request(server: &McpServer, method: &str, params: Value) -> Result<Value, String> {
+/// Версия протокола MCP, объявляемая серверу (как в оригинале).
+const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
+
+fn mcp_send(
+    server: &McpServer,
+    method: &str,
+    params: Value,
+    id: Option<u64>,
+) -> Result<Value, String> {
     let url = server
         .url
         .as_deref()
@@ -583,6 +591,10 @@ fn mcp_request(server: &McpServer, method: &str, params: Value) -> Result<Value,
         reqwest::header::ACCEPT,
         HeaderValue::from_static("application/json, text/event-stream"),
     );
+    headers.insert(
+        HeaderName::from_static("mcp-protocol-version"),
+        HeaderValue::from_static(MCP_PROTOCOL_VERSION),
+    );
     for (key, value) in &server.headers {
         let name = HeaderName::from_bytes(key.as_bytes())
             .map_err(|err| format!("MCP header {key}: {err}"))?;
@@ -590,12 +602,14 @@ fn mcp_request(server: &McpServer, method: &str, params: Value) -> Result<Value,
             .map_err(|err| format!("MCP header {key}: {err}"))?;
         headers.insert(name, value);
     }
-    let body = json!({
+    let mut body = json!({
         "jsonrpc": "2.0",
-        "id": 1,
         "method": method,
         "params": params,
     });
+    if let Some(id) = id {
+        body["id"] = json!(id);
+    }
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
         .build()
@@ -611,11 +625,25 @@ fn mcp_request(server: &McpServer, method: &str, params: Value) -> Result<Value,
     if !status.is_success() {
         return Err(format!("MCP {method}: HTTP {status}: {text}"));
     }
+    // Уведомление не ждёт ответа: тело может быть пустым.
+    if id.is_none() {
+        return Ok(Value::Null);
+    }
     let value = parse_mcp_body(&text)?;
     if let Some(error) = value.get("error") {
         return Err(format!("MCP {method}: {error}"));
     }
     Ok(value)
+}
+
+/// Запрос с идентификатором 1 (как раньше).
+fn mcp_request(server: &McpServer, method: &str, params: Value) -> Result<Value, String> {
+    mcp_send(server, method, params, Some(1))
+}
+
+/// Уведомление: без идентификатора, ответ не читается.
+fn mcp_notify(server: &McpServer, method: &str) -> Result<(), String> {
+    mcp_send(server, method, json!({}), None).map(|_| ())
 }
 
 fn mcp_stdio_request(server: &McpServer, method: &str, params: Value) -> Result<Value, String> {
@@ -672,7 +700,7 @@ fn mcp_stdio_request(server: &McpServer, method: &str, params: Value) -> Result<
             "id": 1,
             "method": "initialize",
             "params": {
-                "protocolVersion": "2024-11-05",
+                "protocolVersion": MCP_PROTOCOL_VERSION,
                 "capabilities": {},
                 "clientInfo": { "name": "fh", "version": fh_core::VERSION }
             }
@@ -698,11 +726,12 @@ fn mcp_initialize(server: &McpServer) -> Result<(), String> {
         server,
         "initialize",
         json!({
-            "protocolVersion": "2024-11-05",
+            "protocolVersion": MCP_PROTOCOL_VERSION,
             "capabilities": {},
             "clientInfo": { "name": "fh", "version": fh_core::VERSION }
         }),
     )?;
+    mcp_notify(server, "notifications/initialized")?;
     Ok(())
 }
 
