@@ -172,6 +172,20 @@ impl ToolExecutor for ShellExecutor {
     }
 }
 
+/// Инструкция к обязательному аргументу `description` (текст оригинала).
+pub const DESCRIPTION_ARG: &str = "Required: a clear, concise description of what this command does, in active voice and in the \
+person's language. Never use words like 'complex' or 'risk'; just describe what it does. \
+Use plain words, not internal reasoning. Do not echo the command's text, flags or file paths: \
+the person often reads this description without seeing the command. \
+For simple commands (git, npm, standard CLI tools), keep it brief (about 5–10 English words, \
+or similarly concise in the person's language): \
+ls → 'List files in current directory'; git status → 'Show working tree status'; \
+npm install → 'Install package dependencies'. \
+For commands harder to parse at a glance (pipes, obscure flags, etc.), add enough context to \
+clarify what they do: find . -name '*.tmp' -delete → 'Find and delete temporary files recursively'; \
+git reset --hard origin/main → 'Discard all local changes and match remote main'; \
+curl -s url | jq '.data[]' → 'Fetch JSON from URL and extract data array elements'.";
+
 /// Описание инструмента для модели: фактическая оболочка и её синтаксис.
 pub fn shell_tool(description: &str) -> Value {
     json!({
@@ -182,10 +196,18 @@ pub fn shell_tool(description: &str) -> Value {
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "command": { "type": "string", "description": "The command to run." },
-                    "timeout_s": { "type": "integer", "description": "Optional timeout in seconds." }
+                    "command": { "type": "string" },
+                    "timeout_s": {
+                        "type": "integer",
+                        "description": "seconds before the command is killed"
+                    },
+                    "description": {
+                        "type": "string",
+                        "description": DESCRIPTION_ARG
+                    }
                 },
-                "required": ["command"]
+                "required": ["command", "description"],
+                "additionalProperties": false
             }
         }
     })
@@ -210,6 +232,97 @@ fn truncate_preview(text: &str, limit: usize) -> String {
         out.push('…');
     }
     out
+}
+
+/// Предел вывода инструмента, который видит модель (как `tool_output_max_chars`).
+const TOOL_OUTPUT_MAX_CHARS: usize = 40_000;
+
+/// Разобрать аргументы вызова так же строго, как оригинал.
+///
+/// Возвращает команду и действующий таймаут; текст ошибки уходит модели как
+/// результат вызова, а не как сбой прогона.
+fn prepare_call(name: &str, raw: &str) -> Result<(String, u64), String> {
+    if name != "shell" {
+        return Err(format!("unknown tool {name}"));
+    }
+    let args: Value = serde_json::from_str(raw)
+        .map_err(|err| format!("{name}: arguments are not valid JSON ({err})"))?;
+    let Some(object) = args.as_object() else {
+        return Err(format!(
+            "{name}: arguments must be a JSON object; nothing was run"
+        ));
+    };
+    let Some(command) = object.get("command").filter(|value| value.is_string()) else {
+        let received = serde_json::to_string(&args).unwrap_or_default();
+        let received: String = received.chars().take(500).collect();
+        return Err(format!(
+            "{name}: missing or invalid argument(s) command; nothing was run. Received: {received}"
+        ));
+    };
+    let mut timeout = 120u64;
+    if let Some(value) = object.get("timeout_s").filter(|value| !value.is_null()) {
+        let number = match value {
+            Value::Number(number) => number.as_f64(),
+            Value::String(text)
+                if !text.trim().is_empty() && text.trim().chars().all(|ch| ch.is_ascii_digit()) =>
+            {
+                text.trim().parse::<f64>().ok()
+            }
+            _ => None,
+        };
+        let Some(number) = number else {
+            return Err(
+                "shell: timeout_s must be a number of seconds; nothing was run".to_string(),
+            );
+        };
+        timeout = number as u64;
+        if !(1..=86_400).contains(&timeout) {
+            return Err(format!(
+                "shell: timeout_s must be between 1 and 86400 seconds, got {timeout}; the command was not run"
+            ));
+        }
+    }
+    Ok((command.as_str().unwrap_or_default().to_string(), timeout))
+}
+
+/// Результат вызова в том виде, в каком его видит модель: слитый вывод и хвост.
+fn tool_result_text(result: &RunResult) -> String {
+    let merged = format!("{}{}", result.stdout, result.stderr);
+    let shown = truncate_middle(&merged, TOOL_OUTPUT_MAX_CHARS, None);
+    let tail = match &result.outcome {
+        Outcome::TimedOut => format!("[killed after {}s timeout]", result.timeout.as_secs()),
+        Outcome::Exited { code } => {
+            let code = code.unwrap_or(-1);
+            format!("[exit {code}, {:.1}s]", result.duration.as_secs_f64())
+        }
+        other => match other.reason() {
+            Some(reason) => format!("[{}: {reason}]", other.kind()),
+            None => format!("[{}]", other.kind()),
+        },
+    };
+    let body = if shown.trim().is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", shown.trim_end_matches('\n'))
+    };
+    format!("{body}{tail}")
+}
+
+/// Усечение с сохранением головы и хвоста; смещённый кусок обозначен явно.
+fn truncate_middle(text: &str, limit: usize, full_path: Option<&Path>) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if limit == 0 || chars.len() <= limit {
+        return text.to_string();
+    }
+    let head = limit / 2;
+    let tail = limit - head;
+    let removed = chars.len() - head - tail;
+    let where_ = full_path
+        .map(|path| format!("; full output: {}", path.display()))
+        .unwrap_or_default();
+    let head: String = chars[..head].iter().collect();
+    let tail: String = chars[chars.len() - tail..].iter().collect();
+    format!("{head}\n…[{removed} chars truncated{where_}]…\n{tail}")
 }
 
 fn write_transcript(path: &Path, messages: &[Value]) -> Result<(), AgentError> {
@@ -306,6 +419,7 @@ pub async fn run_task_with(
     );
     let mut compaction_baseline: Option<CompactionCheckpoint> = None;
     let mut overflow_compacted = false;
+    let mut empty_replies = 0u32;
 
     'turns: for turn in 1..=cfg.max_turns {
         model_calls = model_calls.saturating_add(1);
@@ -466,8 +580,27 @@ pub async fn run_task_with(
             ));
         }
 
-        // Модель закончила без инструментов — это финальный ответ.
+        // Модель закончила без инструментов — это финальный ответ, но пустой
+        // ответ сбоем не считается ответом: три попытки, как в оригинале.
         if calls.is_empty() {
+            if text.trim().is_empty() {
+                empty_replies = empty_replies.saturating_add(1);
+                if empty_replies >= 3 {
+                    let message = "the model returned no assistant text or tool calls in 3 consecutive responses; \
+no final answer was received";
+                    emit(
+                        on_event,
+                        &mut seq,
+                        Event::Error {
+                            message: message.to_string(),
+                        },
+                    );
+                    finish_snapshot(snapshots.as_ref(), checkpoint.as_ref());
+                    return Err(AgentError::Stream(message.to_string()));
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                continue 'turns;
+            }
             messages.push(json!({ "role": "assistant", "content": text }));
             append_status(
                 &mut messages,
@@ -493,6 +626,7 @@ pub async fn run_task_with(
             return Ok(text);
         }
 
+        empty_replies = 0;
         let mut assistant = json!({ "role": "assistant", "content": text });
         let mut tool_calls_json = Vec::new();
         for call in calls.values() {
@@ -508,20 +642,13 @@ pub async fn run_task_with(
 
         for call in calls.values() {
             let call_id = call.id.clone();
-            let parsed: Result<Value, _> = serde_json::from_str(&call.args);
-            let (command, timeout_s) = match parsed {
-                Ok(value) => (
-                    value
-                        .get("command")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                    value.get("timeout_s").and_then(Value::as_u64),
-                ),
-                Err(err) => {
+            let (command, timeout_s) = match prepare_call(&call.name, &call.args) {
+                Ok(prepared) => prepared,
+                Err(reason) => {
                     messages.push(json!({
                         "role": "tool",
                         "tool_call_id": call_id,
-                        "content": format!("invalid tool arguments: {err}")
+                        "content": reason
                     }));
                     emit(
                         on_event,
@@ -543,31 +670,6 @@ pub async fn run_task_with(
                 }
             };
 
-            let Some(command) = command else {
-                messages.push(json!({
-                    "role": "tool",
-                    "tool_call_id": call_id,
-                    "content": "missing required argument: command"
-                }));
-                emit(
-                    on_event,
-                    &mut seq,
-                    Event::ToolFinished {
-                        turn_id: turn,
-                        call_id,
-                        outcome: "denied".into(),
-                        reason: Some("missing_command".into()),
-                        exit_code: None,
-                        duration_ms: 0,
-                        stdout_bytes: 0,
-                        stderr_bytes: 0,
-                        truncated: false,
-                        stderr_preview: String::new(),
-                    },
-                );
-                continue;
-            };
-
             emit(
                 on_event,
                 &mut seq,
@@ -580,27 +682,17 @@ pub async fn run_task_with(
             );
 
             let result = executor
-                .run(&command, timeout_s.map(Duration::from_secs), cancel.clone())
+                .run(
+                    &command,
+                    Some(Duration::from_secs(timeout_s)),
+                    cancel.clone(),
+                )
                 .await;
             if let Some(sink) = on_output {
                 sink(&call_id, &result.stdout, &result.stderr);
             }
 
-            if cancel.is_cancelled() && result.outcome != Outcome::Cancelled {
-                // отмена уже отражена исходом; иначе просто не продолжаем
-            }
-
-            let content = format!(
-                "command: {command}\noutcome: {}\nexit_code: {}\nstdout:\n{}\nstderr:\n{}",
-                result.outcome.kind(),
-                result
-                    .outcome
-                    .exit_code()
-                    .map(|c| c.to_string())
-                    .unwrap_or_else(|| "null".into()),
-                result.stdout,
-                result.stderr
-            );
+            let content = tool_result_text(&result);
             messages.push(json!({
                 "role": "tool",
                 "tool_call_id": call_id,
@@ -983,5 +1075,127 @@ mod usage_tests {
         });
         sink.report(3, 4, 0);
         assert_eq!(total.load(Ordering::SeqCst), 7);
+    }
+}
+
+#[cfg(test)]
+mod tool_contract_tests {
+    use super::*;
+
+    #[test]
+    fn tool_schema_matches_the_original_contract() {
+        let tool = shell_tool("описание");
+        let params = &tool["function"]["parameters"];
+        assert_eq!(params["type"], "object");
+        assert_eq!(
+            params["required"],
+            json!(["command", "description"]),
+            "description обязателен, как в оригинале"
+        );
+        assert_eq!(params["additionalProperties"], false);
+        assert_eq!(params["properties"]["command"]["type"], "string");
+        assert!(params["properties"]["command"].get("description").is_none());
+        assert_eq!(
+            params["properties"]["timeout_s"]["description"],
+            "seconds before the command is killed"
+        );
+        assert_eq!(
+            params["properties"]["description"]["description"],
+            DESCRIPTION_ARG
+        );
+        assert_eq!(tool["function"]["name"], "shell");
+    }
+
+    #[test]
+    fn timeout_defaults_and_accepts_a_numeric_string() {
+        assert_eq!(
+            prepare_call("shell", r#"{"command":"dir","description":"d"}"#).unwrap(),
+            ("dir".to_string(), 120)
+        );
+        assert_eq!(
+            prepare_call("shell", r#"{"command":"dir","timeout_s":"30"}"#)
+                .unwrap()
+                .1,
+            30
+        );
+        assert_eq!(
+            prepare_call("shell", r#"{"command":"dir","timeout_s":1.9}"#)
+                .unwrap()
+                .1,
+            1
+        );
+    }
+
+    #[test]
+    fn timeout_errors_read_like_the_original() {
+        assert_eq!(
+            prepare_call("shell", r#"{"command":"dir","timeout_s":"soon"}"#).unwrap_err(),
+            "shell: timeout_s must be a number of seconds; nothing was run"
+        );
+        assert_eq!(
+            prepare_call("shell", r#"{"command":"dir","timeout_s":0}"#).unwrap_err(),
+            "shell: timeout_s must be between 1 and 86400 seconds, got 0; the command was not run"
+        );
+        assert_eq!(
+            prepare_call("shell", r#"{"command":"dir","timeout_s":86401}"#).unwrap_err(),
+            "shell: timeout_s must be between 1 and 86400 seconds, got 86401; the command was not run"
+        );
+    }
+
+    #[test]
+    fn argument_errors_read_like_the_original() {
+        assert_eq!(
+            prepare_call("other", "{}").unwrap_err(),
+            "unknown tool other"
+        );
+        assert!(prepare_call("shell", "не json")
+            .unwrap_err()
+            .starts_with("shell: arguments are not valid JSON ("));
+        assert_eq!(
+            prepare_call("shell", "[1,2]").unwrap_err(),
+            "shell: arguments must be a JSON object; nothing was run"
+        );
+        assert!(prepare_call("shell", r#"{"command":5}"#)
+            .unwrap_err()
+            .starts_with(
+                "shell: missing or invalid argument(s) command; nothing was run. Received: "
+            ));
+    }
+
+    fn result(outcome: Outcome, stdout: &str, stderr: &str, timeout_secs: u64) -> RunResult {
+        RunResult {
+            outcome,
+            stdout: stdout.to_string(),
+            stderr: stderr.to_string(),
+            truncated: false,
+            stdout_bytes: stdout.len(),
+            stderr_bytes: stderr.len(),
+            duration: Duration::from_millis(100),
+            timeout: Duration::from_secs(timeout_secs),
+        }
+    }
+
+    #[test]
+    fn model_sees_merged_output_and_a_short_tail() {
+        let text = tool_result_text(&result(
+            Outcome::Exited { code: Some(0) },
+            "file\n",
+            "warn\n",
+            120,
+        ));
+        assert_eq!(text, "file\nwarn\n[exit 0, 0.1s]");
+        let empty = tool_result_text(&result(Outcome::Exited { code: Some(3) }, "", "", 120));
+        assert_eq!(empty, "[exit 3, 0.1s]");
+        let killed = tool_result_text(&result(Outcome::TimedOut, "", "", 5));
+        assert_eq!(killed, "[killed after 5s timeout]");
+    }
+
+    #[test]
+    fn long_output_is_truncated_in_the_middle() {
+        let long = format!("{}{}", "голова".repeat(20_000), "хвост".repeat(1_000));
+        let text = tool_result_text(&result(Outcome::Exited { code: Some(0) }, &long, "", 120));
+        assert!(text.contains("chars truncated"));
+        assert!(text.contains("хвост"), "хвост сохранён");
+        assert!(text.len() < long.len(), "вывод сокращён");
     }
 }

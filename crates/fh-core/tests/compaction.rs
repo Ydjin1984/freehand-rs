@@ -31,6 +31,7 @@ impl ToolExecutor for FakeExecutor {
                 stdout_bytes: 3,
                 stderr_bytes: 0,
                 duration: Duration::from_millis(5),
+                timeout: Duration::from_secs(120),
             }
         })
     }

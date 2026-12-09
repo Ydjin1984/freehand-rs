@@ -34,6 +34,7 @@ impl ToolExecutor for FakeExecutor {
                 stdout_bytes: 6,
                 stderr_bytes: 0,
                 duration: Duration::from_millis(12),
+                timeout: Duration::from_secs(120),
             }
         })
     }
@@ -170,10 +171,14 @@ async fn chronology_and_transcript_are_deterministic() {
     assert_eq!(messages[2]["tool_calls"][0]["function"]["name"], "shell");
     assert_eq!(messages[3]["role"], "tool");
     assert_eq!(messages[3]["tool_call_id"], "call_1");
-    assert!(messages[3]["content"]
-        .as_str()
-        .unwrap()
-        .contains("outcome: exited"));
+    // Как в оригинале: слитый вывод и хвост `[exit N, X.Xs]`, без блока полей.
+    let tool_content = messages[3]["content"].as_str().expect("текст результата");
+    assert!(
+        tool_content.starts_with("hi\n[exit 0, "),
+        "ожидался `$ cmd`-формат результата: {tool_content:?}"
+    );
+    assert!(tool_content.trim_end().ends_with(']'));
+    assert!(!tool_content.contains("outcome:"), "блочный формат убран");
     assert_eq!(messages[4]["role"], "user");
     assert!(messages[4]["content"]
         .as_str()
@@ -307,4 +312,84 @@ async fn bad_tool_arguments_do_not_panic_or_execute() {
     );
     assert!(denied, "ожидалось denied/bad_arguments");
     assert_eq!(text, "аргументы неверны");
+}
+
+fn sse_empty() -> String {
+    let chunk = serde_json::json!({ "choices": [{ "delta": {} }] });
+    format!("data: {chunk}\n\ndata: [DONE]\n\n")
+}
+
+#[tokio::test]
+async fn an_empty_reply_is_retried_and_then_answered() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(serve(listener, vec![sse_empty(), sse_empty(), sse_text()]));
+
+    let client = ChatClient::new(format!("http://{addr}/v1"), "test-model", None);
+    let executor = FakeExecutor {
+        stdout: String::new(),
+    };
+    let transcript = std::env::temp_dir().join(format!("fh-empty-{}.json", std::process::id()));
+    let cfg = AgentConfig {
+        max_turns: 10,
+        transcript_path: transcript.clone(),
+        ..AgentConfig::default()
+    };
+    let mut events: Vec<SeqEvent> = Vec::new();
+    let mut collect = |event: &SeqEvent| events.push(event.clone());
+
+    let text = run_task(
+        &client,
+        &executor,
+        &cfg,
+        "скажи",
+        CancellationToken::new(),
+        &mut collect,
+    )
+    .await
+    .expect("пустой ответ не должен ронять прогон");
+    server.abort();
+    assert_eq!(text, "готово");
+    let turns = events
+        .iter()
+        .filter(|event| matches!(event.event, Event::TurnStarted { .. }))
+        .count();
+    assert_eq!(turns, 3, "две пустые попытки и третья с ответом");
+    let _ = std::fs::remove_file(transcript);
+}
+
+#[tokio::test]
+async fn three_empty_replies_end_the_run_with_an_error() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(serve(listener, vec![sse_empty(), sse_empty(), sse_empty()]));
+
+    let client = ChatClient::new(format!("http://{addr}/v1"), "test-model", None);
+    let executor = FakeExecutor {
+        stdout: String::new(),
+    };
+    let transcript = std::env::temp_dir().join(format!("fh-empty2-{}.json", std::process::id()));
+    let cfg = AgentConfig {
+        max_turns: 10,
+        transcript_path: transcript.clone(),
+        ..AgentConfig::default()
+    };
+    let mut collect = |_event: &SeqEvent| {};
+
+    let error = run_task(
+        &client,
+        &executor,
+        &cfg,
+        "скажи",
+        CancellationToken::new(),
+        &mut collect,
+    )
+    .await
+    .expect_err("три пустых ответа — ошибка");
+    server.abort();
+    assert!(
+        error.to_string().contains("no final answer was received"),
+        "текст ошибки как в оригинале: {error}"
+    );
+    let _ = std::fs::remove_file(transcript);
 }

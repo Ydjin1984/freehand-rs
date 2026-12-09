@@ -125,17 +125,26 @@ pub fn default_args() -> Vec<String> {
     }
 }
 
-/// Описание инструмента для модели: фактическая оболочка, а не абстрактный `bash`.
-pub fn tool_description(_cfg: &ShellConfig) -> String {
-    let shell_name = if cfg!(windows) {
-        "PowerShell 7 (pwsh)"
+/// Описание инструмента для модели: фактическая оболочка и её правила.
+pub fn tool_description(cfg: &ShellConfig) -> String {
+    let (name, syntax) = if cfg!(windows) {
+        (
+            "PowerShell 7 (pwsh)",
+            "For a job that should keep running, start it detached and log to a file: \
+Start-Process pwsh -ArgumentList '-NoProfile','-Command','CMD' -RedirectStandardOutput LOG; then read LOG later.",
+        )
     } else {
-        "bash"
+        (
+            "bash",
+            "For a job that should keep running, start it detached and log to a file: \
+nohup CMD > LOG 2>&1 &  then read LOG later.",
+        )
     };
+    let timeout = cfg.timeout.as_secs();
     format!(
-        "Run a command in {shell_name} on {}. Commands run in the session working directory with the user's permissions. \
-         Use {shell_name} syntax. Set a timeout when a command may run long.",
-        std::env::consts::OS
+        "Run a {name} command as the current user in the session working directory. \
+Returns combined stdout+stderr and the exit code; the process tree is killed after \
+timeout_s seconds (default {timeout}). {syntax}"
     )
 }
 
@@ -156,6 +165,8 @@ pub struct RunResult {
     pub stderr_bytes: usize,
     /// Длительность.
     pub duration: Duration,
+    /// Таймаут, действовавший для команды.
+    pub timeout: Duration,
 }
 
 /// Выполнить команду.
@@ -172,6 +183,7 @@ pub async fn run(command: &str, cfg: &ShellConfig, cancel: CancellationToken) ->
                 stdout_bytes: 0,
                 stderr_bytes: 0,
                 duration: started.elapsed(),
+                timeout: cfg.timeout,
             }
         }
         ShellMode::DryRun => {
@@ -183,6 +195,7 @@ pub async fn run(command: &str, cfg: &ShellConfig, cancel: CancellationToken) ->
                 stdout_bytes: command.len(),
                 stderr_bytes: 0,
                 duration: started.elapsed(),
+                timeout: cfg.timeout,
             }
         }
         ShellMode::Allow => {}
@@ -215,6 +228,7 @@ pub async fn run(command: &str, cfg: &ShellConfig, cancel: CancellationToken) ->
                 stdout_bytes: 0,
                 stderr_bytes: 0,
                 duration: started.elapsed(),
+                timeout: cfg.timeout,
             }
         }
     };
@@ -233,6 +247,7 @@ pub async fn run(command: &str, cfg: &ShellConfig, cancel: CancellationToken) ->
                 stdout_bytes: 0,
                 stderr_bytes: 0,
                 duration: started.elapsed(),
+                timeout: cfg.timeout,
             };
         }
     };
@@ -250,6 +265,7 @@ pub async fn run(command: &str, cfg: &ShellConfig, cancel: CancellationToken) ->
             stdout_bytes: 0,
             stderr_bytes: 0,
             duration: started.elapsed(),
+            timeout: cfg.timeout,
         };
     }
 
@@ -329,6 +345,7 @@ pub async fn run(command: &str, cfg: &ShellConfig, cancel: CancellationToken) ->
         stdout_bytes,
         stderr_bytes,
         duration: started.elapsed(),
+        timeout: cfg.timeout,
     }
 }
 

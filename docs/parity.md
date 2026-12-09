@@ -14,7 +14,7 @@
 ## Короткий ответ
 
 Полного паритета нет. Из 13 крупных групп ни одна не закрыта полностью: 10 частично, 3 не начаты.
-По объёму: оригинал — ~19,4 тыс. строк Python + ~12,6 тыс. JavaScript, 147 тестовых файлов и 1315 тестовых функций; порт — ~16,1 тыс. строк Rust и 139 тестов.
+По объёму: оригинал — ~19,4 тыс. строк Python + ~12,6 тыс. JavaScript, 147 тестовых файлов и 1315 тестовых функций; порт — ~16,1 тыс. строк Rust и 147 тестов.
 
 Главное, чего не хватает для поведения «как оригинал»:
 
@@ -38,6 +38,19 @@
 | События `compaction_started`/`compaction`/`compaction_failed` | `fh-core/src/events.rs` | NDJSON и строка в TUI/CLI |
 
 Чего в сжатии ещё нет против оригинала: ограничение выхода запроса сводки (`cap`), защита `transcript_sha` от параллельной правки, архив сводок в `out/compaction-*.json`, учёт usage сводки в метре и классификация отказа модели.
+
+## Инструмент: контракт вызова
+
+Схема и результат приведены к оригиналу:
+
+| Что | Оригинал | Порт |
+|---|---|---|
+| Схема | `command` без описания, `timeout_s` = «seconds before the command is killed», `description` с инструкцией, `required: [command, description]`, `additionalProperties: false` | то же; `shell` вместо `bash`, описание называет pwsh |
+| Ошибки аргументов | `unknown tool {name}`, `… arguments are not valid JSON (…)`, `… arguments must be a JSON object; nothing was run`, `… missing or invalid argument(s) command; nothing was run. Received: …`, `timeout_s must be a number of seconds; nothing was run`, `timeout_s must be between 1 and 86400 seconds, got N; the command was not run` | дословно, с `shell:` вместо `bash:` |
+| Результат | слитый stdout+stderr, `truncate_middle(40000)`, хвост `[exit N, X.Xs]` или `[killed after Ns timeout]` | то же (слияние — конкатенация потоков: порядок между ними не гарантирован) |
+| Пустой ответ модели | 3 попытки с паузой 200 мс, затем статус `error` «no final answer was received» | то же |
+
+Ещё расходится: файл `out/tNNN_cK.txt` с полным выводом и ссылкой в маркере усечения, отмена (результат не должен попадать модели), `max_turns`/`context_full` как статусы с кодом 0.
 
 ## Важное ограничение
 
@@ -116,7 +129,7 @@
 | Сессии, атомарная запись, resume, undo, импорт Python-сессии | W2, §13, 8 тестов store |
 | TUI: лента веток, две линии, шкала, снимки 80/120/160, ru/en, ASCII | W3, 48 тестов TUI |
 | Поиск `Ctrl-R`/`Ctrl-F`, переходы, редактор, очередь, кэш | W3, живые прогоны |
-| `usage`, шкала, `--context-window`, `/model`, запись токенов | W4-срез, 139 тестов |
+| `usage`, шкала, `--context-window`, `/model`, запись токенов | W4-срез, 147 тестов |
 | Anthropic Messages: текст, инструменты, изображения | живой `deepseek-flash`: `Say OK` → `OK`, shell tool → `Get-Location` |
 | `<context>`: environment, AGENTS/CLAUDE, skills, `<mcp_servers>`, `/trust` | юнит-тесты `context.rs`, живой прогон с mock: `has_context=True`, `has_project=True` |
 | `[harness]` статусная строка после хода | тест parity: `[harness] turn 1`, `turn 2` |

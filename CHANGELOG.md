@@ -17,10 +17,11 @@
 | Сжатие контекста | порт `runtime/compaction.py`: скользящая сводка разговора по порогу и при переполнении окна, ключ `compaction` в `config.json` (по умолчанию выключен), события `compaction_started`/`compaction`/`compaction_failed` |
 | Сборка | clippy `-D warnings` на 1.99: `is_multiple_of`, `div_ceil` в `fh-core`; исправлен `bold`, затенённый параметром в таблице Markdown |
 | Контекст модели | `<mcp_servers>` вместо `<mcp>` и порядок «skills → MCP» как в оригинале; маркер усечения файла инструкций, чтение не-UTF-8 без потери, skills: дедупликация по имени, `disable-model-invocation`, склеенные описания, локальная дата и версия ОС |
+| Инструмент | схема как в оригинале: обязательный `description`, `additionalProperties: false`, `timeout_s` 1–86400; результат — слитый вывод и хвост `[exit N, X.Xs]` / `[killed after Ns timeout]`; ошибки аргументов дословно; пустой ответ модели — 3 попытки, затем ошибка |
 
 ### Проверки
 
-- 139 тестов, 19 снимков TUI; интеграционный тест сжатия на mock-провайдере.
+- 147 тестов, 19 снимков TUI; интеграционный тест сжатия на mock-провайдере.
 - fmt, clippy `-D warnings`, release-сборка.
 
 ## 1.0.0 — 2026-12-09
@@ -61,3 +62,4 @@ flowchart LR
 
 - 103 теста.
 - fmt, clippy `-D warnings`, MSRV 1.88, release-сборка.
+
