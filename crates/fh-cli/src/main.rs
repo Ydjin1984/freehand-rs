@@ -746,7 +746,13 @@ fn mcp_stdio_request(server: &McpServer, method: &str, params: Value) -> Result<
         .ok_or_else(|| "MCP: нет command".to_string())?;
     let mut child = Command::new(command)
         .args(&server.args)
-        .envs(&server.env)
+        // ${VAR} подставляется и в env stdio-сервера, как в заголовках HTTP.
+        .envs(
+            server
+                .env
+                .iter()
+                .map(|(key, value)| (key.clone(), expand_env(value))),
+        )
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
