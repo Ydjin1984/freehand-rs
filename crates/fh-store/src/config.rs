@@ -44,6 +44,9 @@ pub struct Config {
     /// Цветное оформление.
     #[serde(default)]
     pub color: Option<bool>,
+    /// Просить модель отчитываться о прогрессе (`progress_updates`).
+    #[serde(default)]
+    pub progress_updates: Option<bool>,
     /// Настройки сжатия контекста (`compaction` из оригинала).
     #[serde(default)]
     pub compaction: Option<serde_json::Value>,
@@ -60,6 +63,7 @@ impl Default for Config {
             vim: None,
             mouse: None,
             color: None,
+            progress_updates: None,
             compaction: None,
         }
     }
@@ -132,6 +136,7 @@ mod tests {
             vim: Some(true),
             mouse: Some(false),
             color: Some(false),
+            progress_updates: Some(true),
             compaction: Some(serde_json::json!({ "enabled": true, "reserve_tokens": 8192 })),
         };
         config.save_to(&dir).expect("save");

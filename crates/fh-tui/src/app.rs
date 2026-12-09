@@ -1948,6 +1948,7 @@ fn start_turn(
         max_turns: options.max_turns,
         // Интерактивная сессия: модели говорят, что ответ без вызова завершает ход.
         system_prompt: format!("{}{}", fh_core::SYSTEM_PROMPT, fh_core::INTERACTIVE_NOTE),
+        progress_updates: true,
         transcript_path,
         initial_messages: messages,
         workdir: workdir.clone(),

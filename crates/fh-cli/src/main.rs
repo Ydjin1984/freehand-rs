@@ -1637,6 +1637,7 @@ async fn run_task_async(cli: &Cli, lang: Lang, task: &str) -> i32 {
         out_dir,
         pricing: resolved.pricing,
         max_cost_usd: cli.max_cost,
+        progress_updates: config.progress_updates == Some(true),
         ..AgentConfig::default()
     };
 

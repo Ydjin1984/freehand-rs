@@ -169,6 +169,8 @@ pub struct AgentConfig {
     pub pricing: Option<fh_store::Pricing>,
     /// Предел стоимости прогона в долларах.
     pub max_cost_usd: Option<f64>,
+    /// Просить модель коротко отчитываться о прогрессе.
+    pub progress_updates: bool,
 }
 
 impl Default for AgentConfig {
@@ -190,6 +192,7 @@ impl Default for AgentConfig {
             out_dir: None,
             pricing: None,
             max_cost_usd: None,
+            progress_updates: false,
         }
     }
 }
@@ -600,7 +603,14 @@ pub async fn run_task_with(
         .session_dir
         .as_ref()
         .map(|dir| fh_store::Snapshots::new(dir, &cfg.workdir));
-    let system_message = json!({ "role": "system", "content": cfg.system_prompt.replace("{transcript_path}", &cfg.transcript_path.display().to_string()).replace("{image_part}", "(image)") });
+    // Отчёты о прогрессе: инструкция живёт в системном промпте, напоминание —
+    // в ходе (оригинал: runtime/progress.py).
+    let system_prompt = if cfg.progress_updates {
+        format!("{}{}", cfg.system_prompt, progress::PROMPT)
+    } else {
+        cfg.system_prompt.clone()
+    };
+    let system_message = json!({ "role": "system", "content": system_prompt.replace("{transcript_path}", &cfg.transcript_path.display().to_string()).replace("{image_part}", "(image)") });
     let system_text = system_message
         .get("content")
         .and_then(Value::as_str)
@@ -648,6 +658,7 @@ before they returned; each got an error result. Re-run them if still needed."
     let mut cached_tokens = 0u64;
     let mut last_context = 0u64;
     let mut cost_usd = 0.0f64;
+    let mut progress_reminder = cfg.progress_updates.then(progress::Reminder::new);
     let request_key = compaction::request_fingerprint(
         client.model(),
         &cfg.provider,
@@ -915,6 +926,7 @@ no final answer was received";
         }
 
         empty_replies = 0;
+        let reply_text = text.clone();
         let mut assistant = json!({ "role": "assistant", "content": text });
         let mut tool_calls_json = Vec::new();
         for call in calls.values() {
@@ -1046,6 +1058,14 @@ no final answer was received";
             load_if_edited(&cfg.transcript_path, &mut messages, &mut transcript_state)
         {
             messages.push(json!({ "role": "user", "content": note }));
+        }
+
+        // Напоминание о прогрессе: человек давно ничего не слышал.
+        if let Some(reminder) = progress_reminder.as_mut() {
+            reminder.observe(&reply_text);
+            if let Some(note) = reminder.note() {
+                messages.push(json!({ "role": "user", "content": note }));
+            }
         }
 
         append_status(
