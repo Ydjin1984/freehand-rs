@@ -230,6 +230,22 @@ enum McpCmd {
         /// JSON-аргументы
         arguments: Option<String>,
     },
+    /// Добавить сервер в mcp.json
+    Add {
+        /// Имя сервера
+        name: String,
+        /// URL Streamable HTTP
+        #[arg(long)]
+        url: Option<String>,
+        /// Команда stdio-сервера (всё после --)
+        #[arg(last = true)]
+        command: Vec<String>,
+    },
+    /// Удалить сервер из mcp.json
+    Remove {
+        /// Имя сервера
+        name: String,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -333,6 +349,8 @@ fn main() {
         (Some(Cmd::Mcp { action }), _) => {
             let code = match action {
                 McpCmd::List => mcp_list(lang),
+                McpCmd::Add { name, url, command } => mcp_add(name, url.as_deref(), command),
+                McpCmd::Remove { name } => mcp_remove(name),
                 McpCmd::Tools { server, tool } => mcp_tools(server, tool.as_deref()),
                 McpCmd::Resources { server } => mcp_resources(server),
                 McpCmd::Prompts { server } => mcp_prompts(server),
@@ -568,6 +586,85 @@ fn find_mcp(server: &str) -> Result<McpServer, String> {
 /// Собрать все инструменты сервера: `tools/list` листается по `nextCursor`.
 ///
 /// Как в оригинале: до 50 страниц, повторный курсор считается концом.
+/// Путь к списку серверов: `mcp.json` в текущем каталоге.
+fn mcp_config_path() -> std::path::PathBuf {
+    std::env::current_dir().unwrap_or_default().join("mcp.json")
+}
+
+/// Записать список серверов обратно в `mcp.json`.
+fn mcp_save(path: &std::path::Path, root: &Value) -> i32 {
+    let text = match serde_json::to_string_pretty(root) {
+        Ok(text) => text,
+        Err(err) => {
+            eprintln!("mcp.json: {err}");
+            return 1;
+        }
+    };
+    match fh_store::atomic_write(path, text.as_bytes()) {
+        Ok(()) => 0,
+        Err(err) => {
+            eprintln!("{err}");
+            1
+        }
+    }
+}
+
+/// Добавить сервер в `mcp.json` (как `freehand mcp add`).
+fn mcp_add(name: &str, url: Option<&str>, command: &[String]) -> i32 {
+    let entry = match (url, command.split_first()) {
+        (Some(url), _) => json!({ "url": url }),
+        (None, Some((program, rest))) => json!({ "command": program, "args": rest }),
+        (None, None) => {
+            eprintln!("нужен --url URL или команда после --");
+            return 2;
+        }
+    };
+    let path = mcp_config_path();
+    let mut root: Value = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_else(|| json!({ "mcpServers": {} }));
+    if !root.get("mcpServers").is_some_and(Value::is_object) {
+        root["mcpServers"] = json!({});
+    }
+    root["mcpServers"][name] = entry;
+    let code = mcp_save(&path, &root);
+    if code == 0 {
+        println!("{name} добавлен в {}", path.display());
+    }
+    code
+}
+
+/// Удалить сервер из `mcp.json` (как `freehand mcp remove`).
+fn mcp_remove(name: &str) -> i32 {
+    let path = mcp_config_path();
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        eprintln!("mcp.json не найден");
+        return 1;
+    };
+    let mut root: Value = match serde_json::from_str(&text) {
+        Ok(value) => value,
+        Err(err) => {
+            eprintln!("mcp.json: {err}");
+            return 1;
+        }
+    };
+    let removed = root
+        .get_mut("mcpServers")
+        .and_then(Value::as_object_mut)
+        .and_then(|servers| servers.remove(name))
+        .is_some();
+    if !removed {
+        eprintln!("MCP-сервер не найден: {name}");
+        return 1;
+    }
+    let code = mcp_save(&path, &root);
+    if code == 0 {
+        println!("{name} удалён из {}", path.display());
+    }
+    code
+}
+
 fn mcp_tools_list(server: &McpServer) -> Result<Value, String> {
     let mut tools: Vec<Value> = Vec::new();
     let mut cursor: Option<String> = None;
