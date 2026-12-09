@@ -611,6 +611,11 @@ fn mcp_save(path: &std::path::Path, root: &Value) -> i32 {
 
 /// Добавить сервер в `mcp.json` (как `freehand mcp add`).
 fn mcp_add(name: &str, url: Option<&str>, command: &[String]) -> i32 {
+    mcp_add_at(&mcp_config_path(), name, url, command)
+}
+
+/// Добавить сервер в указанный файл (тестируется без смены cwd).
+fn mcp_add_at(path: &std::path::Path, name: &str, url: Option<&str>, command: &[String]) -> i32 {
     let entry = match (url, command.split_first()) {
         (Some(url), _) => json!({ "url": url }),
         (None, Some((program, rest))) => json!({ "command": program, "args": rest }),
@@ -619,8 +624,7 @@ fn mcp_add(name: &str, url: Option<&str>, command: &[String]) -> i32 {
             return 2;
         }
     };
-    let path = mcp_config_path();
-    let mut root: Value = std::fs::read_to_string(&path)
+    let mut root: Value = std::fs::read_to_string(path)
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_else(|| json!({ "mcpServers": {} }));
@@ -628,7 +632,7 @@ fn mcp_add(name: &str, url: Option<&str>, command: &[String]) -> i32 {
         root["mcpServers"] = json!({});
     }
     root["mcpServers"][name] = entry;
-    let code = mcp_save(&path, &root);
+    let code = mcp_save(path, &root);
     if code == 0 {
         println!("{name} добавлен в {}", path.display());
     }
@@ -637,8 +641,12 @@ fn mcp_add(name: &str, url: Option<&str>, command: &[String]) -> i32 {
 
 /// Удалить сервер из `mcp.json` (как `freehand mcp remove`).
 fn mcp_remove(name: &str) -> i32 {
-    let path = mcp_config_path();
-    let Ok(text) = std::fs::read_to_string(&path) else {
+    mcp_remove_at(&mcp_config_path(), name)
+}
+
+/// Удалить сервер из указанного файла (тестируется без смены cwd).
+fn mcp_remove_at(path: &std::path::Path, name: &str) -> i32 {
+    let Ok(text) = std::fs::read_to_string(path) else {
         eprintln!("mcp.json не найден");
         return 1;
     };
@@ -658,7 +666,7 @@ fn mcp_remove(name: &str) -> i32 {
         eprintln!("MCP-сервер не найден: {name}");
         return 1;
     }
-    let code = mcp_save(&path, &root);
+    let code = mcp_save(path, &root);
     if code == 0 {
         println!("{name} удалён из {}", path.display());
     }
@@ -1345,14 +1353,7 @@ fn models_cmd(lang: Lang, sync: bool) -> i32 {
 }
 
 fn mcp_list(lang: Lang) -> i32 {
-    // Читаем тот же файл, куда пишет mcp add: Workspace в этом каталоге
-    // файл не видел, и список расходился с записью.
-    let servers: serde_json::Map<String, Value> = std::fs::read_to_string(mcp_config_path())
-        .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .and_then(|value| value.get("mcpServers").cloned())
-        .and_then(|value| value.as_object().cloned())
-        .unwrap_or_default();
+    let servers = mcp_servers(&mcp_config_path());
     if servers.is_empty() {
         println!("{}", tr(lang, "mcp.empty"));
         return 0;
@@ -1373,6 +1374,16 @@ fn mcp_list(lang: Lang) -> i32 {
         }
     }
     0
+}
+
+/// Серверы из указанного mcp.json (пустая карта, если файла нет).
+fn mcp_servers(path: &std::path::Path) -> serde_json::Map<String, Value> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|value| value.get("mcpServers").cloned())
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default()
 }
 
 fn which(cmd: &str) -> bool {
@@ -2573,6 +2584,23 @@ fn stats_command(json: bool) {
 #[cfg(test)]
 mod mcp_tests {
     use super::*;
+
+    #[test]
+    fn add_list_remove_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("fh-mcp-rt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("каталог");
+        let path = dir.join("mcp.json");
+        assert_eq!(
+            mcp_add_at(&path, "ctx", Some("http://127.0.0.1:1/mcp"), &[]),
+            0
+        );
+        assert!(mcp_servers(&path).contains_key("ctx"), "сервер записан");
+        assert_eq!(mcp_remove_at(&path, "ctx"), 0);
+        assert!(mcp_servers(&path).is_empty(), "сервер удалён");
+        assert_eq!(mcp_remove_at(&path, "ctx"), 1, "повторное удаление — код 1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn parses_sse_payload() {
