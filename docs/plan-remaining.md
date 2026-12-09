@@ -39,7 +39,7 @@
 
 | Что | Где | Критерий |
 |---|---|---|
-| `mcp add NAME [--url/--header/--env/--persistent] [-- COMMAND…]` | `fh-cli`: подкоманда + запись конфига | сервер появляется в `fh mcp list` и работает |
+| `mcp add NAME [--url/--header/--env/--persistent] [-- COMMAND…]` | `fh-cli`: `enum McpCmd` (:202), диспетчер `McpCmd::List` (:335), конфиг — `mcp.json` в cwd (`mcpServers`) | сервер появляется в `fh mcp list` и работает |`n| Заготовка | `mcp_config_path()` + `mcp_add`/`mcp_remove` через `fh_store::atomic_write` | пишется `{"mcpServers":{name:{url}}}` или `{command,args}` |
 | `mcp remove NAME` | там же | удаление, код 1 при отсутствии |
 | `--persistent` + `_daemon` | процесс-демон на AF_UNIX-сокете, idle 300 с | второй вызов не поднимает сервер заново |
 | `${VAR}` в `env` | сделано | — |
