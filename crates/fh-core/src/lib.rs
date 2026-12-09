@@ -37,6 +37,11 @@ pub use fh_shell::ShellMode as ShellPolicy;
 /// Системный промпт (upstream-текст, адаптированный под `shell`).
 pub const SYSTEM_PROMPT: &str = include_str!("prompt.md");
 
+/// Что дописывается к промпту в интерактивной сессии (текст оригинала).
+pub const INTERACTIVE_NOTE: &str =
+    "\nThis is an interactive session with a person. A reply without a tool call ends your turn and is \
+shown to them; their next message continues the session.\n";
+
 /// Ошибка прогона.
 #[derive(Debug, Error)]
 pub enum AgentError {

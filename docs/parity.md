@@ -127,7 +127,7 @@
 | Дата | локальная | локальная (`time::OffsetDateTime::now_local`), UTC при отказе |
 | Доверие | по папке, решение запоминается | глобально (`trust`), по умолчанию доверять всему |
 | MCP-список | из `~/.freehand/config.json` (`mcp_servers`) | из `mcp.json` репозитория (`mcpServers`) |
-| Промпт | `INTERACTIVE_NOTE`, `DISPLAY_NOTE`, `progress_updates` | без них |
+| Промпт | `INTERACTIVE_NOTE` в интерактивной сессии; `DISPLAY_NOTE`, `progress_updates` | есть `INTERACTIVE_NOTE`; остальных нет |
 
 ## Что уже паритетно
 
