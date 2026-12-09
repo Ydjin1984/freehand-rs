@@ -277,6 +277,34 @@ pub fn shell_tool(description: &str) -> Value {
     })
 }
 
+/// Расход токенов запроса сводки: входит в метр и стоимость прогона.
+#[derive(Debug, Clone, Copy, Default)]
+struct SummaryUsage {
+    input: u64,
+    output: u64,
+    cached: u64,
+}
+
+impl SummaryUsage {
+    /// Перенести расход сводки в общие счётчики и стоимость.
+    fn apply(
+        &mut self,
+        cfg: &AgentConfig,
+        input: &mut u64,
+        output: &mut u64,
+        cached: &mut u64,
+        cost: &mut f64,
+    ) {
+        *input = input.saturating_add(self.input);
+        *output = output.saturating_add(self.output);
+        *cached = cached.saturating_add(self.cached);
+        if let Some(pricing) = &cfg.pricing {
+            *cost += pricing.cost(self.input, self.output, self.cached);
+        }
+        *self = Self::default();
+    }
+}
+
 #[derive(Default)]
 struct PendingCall {
     id: String,
@@ -658,6 +686,7 @@ before they returned; each got an error result. Re-run them if still needed."
     let mut cached_tokens = 0u64;
     let mut last_context = 0u64;
     let mut cost_usd = 0.0f64;
+    let mut summary_usage = SummaryUsage::default();
     let mut progress_reminder = cfg.progress_updates.then(progress::Reminder::new);
     let request_key = compaction::request_fingerprint(
         client.model(),
@@ -709,6 +738,7 @@ before they returned; each got an error result. Re-run them if still needed."
                 &request_key,
                 on_event,
                 &mut seq,
+                &mut summary_usage,
             )
             .await;
         }
@@ -745,6 +775,7 @@ before they returned; each got an error result. Re-run them if still needed."
                             &request_key,
                             on_event,
                             &mut seq,
+                            &mut summary_usage,
                         )
                         .await
                     {
@@ -837,6 +868,7 @@ before they returned; each got an error result. Re-run them if still needed."
                                 &request_key,
                                 on_event,
                                 &mut seq,
+                                &mut summary_usage,
                             )
                             .await
                         {
@@ -900,6 +932,20 @@ no final answer was received";
                 continue 'turns;
             }
             messages.push(json!({ "role": "assistant", "content": text }));
+            summary_usage.apply(
+                cfg,
+                &mut input_tokens,
+                &mut output_tokens,
+                &mut cached_tokens,
+                &mut cost_usd,
+            );
+            summary_usage.apply(
+                cfg,
+                &mut input_tokens,
+                &mut output_tokens,
+                &mut cached_tokens,
+                &mut cost_usd,
+            );
             append_status(
                 &mut messages,
                 cfg,
@@ -1068,6 +1114,13 @@ no final answer was received";
             }
         }
 
+        summary_usage.apply(
+            cfg,
+            &mut input_tokens,
+            &mut output_tokens,
+            &mut cached_tokens,
+            &mut cost_usd,
+        );
         append_status(
             &mut messages,
             cfg,
@@ -1141,6 +1194,7 @@ async fn compact_context(
     request_key: &str,
     on_event: &mut (dyn FnMut(&SeqEvent) + Send),
     seq: &mut u64,
+    usage: &mut SummaryUsage,
 ) -> bool {
     if !cfg.compaction.enabled {
         return false;
@@ -1240,6 +1294,15 @@ async fn compact_context(
             match item {
                 Ok(Delta::Text(delta)) => text.push_str(&delta),
                 Ok(Delta::ToolCall { .. }) => used_tools = true,
+                Ok(Delta::Usage {
+                    input_tokens: i,
+                    output_tokens: o,
+                    cached_tokens: c,
+                }) => {
+                    usage.input = usage.input.saturating_add(i);
+                    usage.output = usage.output.saturating_add(o);
+                    usage.cached = usage.cached.saturating_add(c);
+                }
                 Ok(_) => {}
                 Err(err) => {
                     emit(
@@ -1353,6 +1416,7 @@ async fn recall_after_overflow(
     request_key: &str,
     on_event: &mut (dyn FnMut(&SeqEvent) + Send),
     seq: &mut u64,
+    usage: &mut SummaryUsage,
 ) -> bool {
     if !compaction::overflow(error) {
         return false;
@@ -1367,6 +1431,7 @@ async fn recall_after_overflow(
         request_key,
         on_event,
         seq,
+        usage,
     )
     .await
 }
