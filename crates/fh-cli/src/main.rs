@@ -1199,7 +1199,18 @@ fn mcp_tools(name: &str, tool: Option<&str>) -> i32 {
         .unwrap_or_default();
     if let Some(tool) = tool {
         match tools.iter().find(|item| item["name"] == tool) {
-            Some(item) => println!("{}", serde_json::to_string_pretty(item).unwrap_or_default()),
+            // Как в оригинале: имя, описание и схема аргументов по отдельности.
+            Some(item) => {
+                println!("{}", item["name"].as_str().unwrap_or("?"));
+                if let Some(description) = item["description"].as_str() {
+                    println!("{description}");
+                }
+                println!("Input schema:");
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&item["inputSchema"]).unwrap_or_default()
+                );
+            }
             None => {
                 eprintln!("инструмент не найден: {tool}");
                 return 1;
