@@ -565,6 +565,36 @@ fn find_mcp(server: &str) -> Result<McpServer, String> {
         .ok_or_else(|| format!("MCP-сервер не найден: {server}"))
 }
 
+/// Собрать все инструменты сервера: `tools/list` листается по `nextCursor`.
+///
+/// Как в оригинале: до 50 страниц, повторный курсор считается концом.
+fn mcp_tools_list(server: &McpServer) -> Result<Value, String> {
+    let mut tools: Vec<Value> = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for _ in 0..50 {
+        let params = match &cursor {
+            Some(cursor) => json!({ "cursor": cursor }),
+            None => json!({}),
+        };
+        let value = if server.command.is_some() {
+            mcp_stdio_request(server, "tools/list", params)?
+        } else {
+            mcp_request(server, "tools/list", params)?
+        };
+        if let Some(items) = value["result"]["tools"].as_array() {
+            tools.extend(items.iter().cloned());
+        }
+        match value["result"]["nextCursor"].as_str() {
+            Some(next) if !next.is_empty() && seen.insert(next.to_string()) => {
+                cursor = Some(next.to_string());
+            }
+            _ => break,
+        }
+    }
+    Ok(json!({ "result": { "tools": tools } }))
+}
+
 /// Разобрать тело ответа MCP: обычный JSON или SSE с (многострочным) `data:`.
 ///
 /// Ответ выбирается по идентификатору запроса, уведомления игнорируются.
@@ -1002,11 +1032,7 @@ fn mcp_tools(name: &str, tool: Option<&str>) -> i32 {
             return 1;
         }
     }
-    let value = match if server.command.is_some() {
-        mcp_stdio_request(&server, "tools/list", json!({}))
-    } else {
-        mcp_request(&server, "tools/list", json!({}))
-    } {
+    let value = match mcp_tools_list(&server) {
         Ok(value) => value,
         Err(err) => {
             eprintln!("{err}");
