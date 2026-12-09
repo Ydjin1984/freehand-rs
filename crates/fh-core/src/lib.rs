@@ -157,6 +157,8 @@ pub struct AgentConfig {
     pub context_window: Option<u64>,
     /// Имя провайдера: входит в отпечаток запроса и выбор переопределений.
     pub provider: String,
+    /// Каталог полного вывода команд (`outputs/` сессии); None — файлы не пишутся.
+    pub out_dir: Option<PathBuf>,
 }
 
 impl Default for AgentConfig {
@@ -175,6 +177,7 @@ impl Default for AgentConfig {
             compaction: CompactionSettings::default(),
             context_window: None,
             provider: "openai-chat".to_string(),
+            out_dir: None,
         }
     }
 }
@@ -302,6 +305,9 @@ fn stop_reason(cfg: &AgentConfig, last_context: u64, err: ProviderError) -> Agen
 /// Предел вывода инструмента, который видит модель (как `tool_output_max_chars`).
 const TOOL_OUTPUT_MAX_CHARS: usize = 40_000;
 
+/// Чем закрывается вызов, прерванный человеком (текст оригинала).
+const INTERRUPTED_RESULT: &str = "[interrupted by the user before this finished]";
+
 /// Разобрать аргументы вызова так же строго, как оригинал.
 ///
 /// Возвращает команду и действующий таймаут; текст ошибки уходит модели как
@@ -351,9 +357,9 @@ fn prepare_call(name: &str, raw: &str) -> Result<(String, u64), String> {
 }
 
 /// Результат вызова в том виде, в каком его видит модель: слитый вывод и хвост.
-fn tool_result_text(result: &RunResult) -> String {
+fn tool_result_text(result: &RunResult, out_path: Option<&Path>) -> String {
     let merged = format!("{}{}", result.stdout, result.stderr);
-    let shown = truncate_middle(&merged, TOOL_OUTPUT_MAX_CHARS, None);
+    let shown = truncate_middle(&merged, TOOL_OUTPUT_MAX_CHARS, out_path);
     let tail = match &result.outcome {
         Outcome::TimedOut => format!("[killed after {}s timeout]", result.timeout.as_secs()),
         Outcome::Exited { code } => {
@@ -695,7 +701,8 @@ no final answer was received";
         messages.push(assistant);
         write_transcript(&cfg.transcript_path, &messages)?;
 
-        for call in calls.values() {
+        for (index, call) in calls.values().enumerate() {
+            let k = index + 1;
             let call_id = call.id.clone();
             let (command, timeout_s) = match prepare_call(&call.name, &call.args) {
                 Ok(prepared) => prepared,
@@ -736,6 +743,10 @@ no final answer was received";
                 },
             );
 
+            let out_path = cfg.out_dir.as_ref().map(|dir| {
+                let _ = std::fs::create_dir_all(dir);
+                dir.join(format!("t{turn:03}_c{k}.txt"))
+            });
             let result = executor
                 .run(
                     &command,
@@ -747,7 +758,38 @@ no final answer was received";
                 sink(&call_id, &result.stdout, &result.stderr);
             }
 
-            let content = tool_result_text(&result);
+            // Отмена: результат модели не показываем, открытые вызовы закрываем
+            // пометкой, чтобы транскрипт остался валидным (как `interrupted()`).
+            if cancel.is_cancelled() || result.outcome == Outcome::Cancelled {
+                for open in calls.values() {
+                    messages.push(json!({
+                        "role": "tool",
+                        "tool_call_id": open.id,
+                        "content": INTERRUPTED_RESULT
+                    }));
+                }
+                messages.push(json!({
+                    "role": "user",
+                    "content": "[harness] the user interrupted your previous turn."
+                }));
+                let _ = write_transcript(&cfg.transcript_path, &messages);
+                finish_snapshot(snapshots.as_ref(), checkpoint.as_ref());
+                emit(
+                    on_event,
+                    &mut seq,
+                    Event::Error {
+                        message: "отменено".to_string(),
+                    },
+                );
+                return Err(AgentError::Stream("отменено".to_string()));
+            }
+
+            if let Some(path) = &out_path {
+                let merged = format!("{}{}", result.stdout, result.stderr);
+                let _ = fh_store::atomic_write(path, format!("$ {command}\n{merged}").as_bytes());
+            }
+
+            let content = tool_result_text(&result, out_path.as_deref());
             messages.push(json!({
                 "role": "tool",
                 "tool_call_id": call_id,
@@ -1251,23 +1293,27 @@ mod tool_contract_tests {
 
     #[test]
     fn model_sees_merged_output_and_a_short_tail() {
-        let text = tool_result_text(&result(
-            Outcome::Exited { code: Some(0) },
-            "file\n",
-            "warn\n",
-            120,
-        ));
+        let text = tool_result_text(
+            &result(Outcome::Exited { code: Some(0) }, "file\n", "warn\n", 120),
+            None,
+        );
         assert_eq!(text, "file\nwarn\n[exit 0, 0.1s]");
-        let empty = tool_result_text(&result(Outcome::Exited { code: Some(3) }, "", "", 120));
+        let empty = tool_result_text(
+            &result(Outcome::Exited { code: Some(3) }, "", "", 120),
+            None,
+        );
         assert_eq!(empty, "[exit 3, 0.1s]");
-        let killed = tool_result_text(&result(Outcome::TimedOut, "", "", 5));
+        let killed = tool_result_text(&result(Outcome::TimedOut, "", "", 5), None);
         assert_eq!(killed, "[killed after 5s timeout]");
     }
 
     #[test]
     fn long_output_is_truncated_in_the_middle() {
         let long = format!("{}{}", "голова".repeat(20_000), "хвост".repeat(1_000));
-        let text = tool_result_text(&result(Outcome::Exited { code: Some(0) }, &long, "", 120));
+        let text = tool_result_text(
+            &result(Outcome::Exited { code: Some(0) }, &long, "", 120),
+            None,
+        );
         assert!(text.contains("chars truncated"));
         assert!(text.contains("хвост"), "хвост сохранён");
         assert!(text.len() < long.len(), "вывод сокращён");

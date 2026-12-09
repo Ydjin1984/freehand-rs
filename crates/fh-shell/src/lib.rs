@@ -96,7 +96,7 @@ impl Default for ShellConfig {
             args: default_args(),
             cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             timeout: Duration::from_secs(120),
-            output_limit: 32 * 1024,
+            output_limit: 1024 * 1024,
             mode: ShellMode::Allow,
         }
     }

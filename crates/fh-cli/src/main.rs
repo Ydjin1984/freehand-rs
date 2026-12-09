@@ -1440,6 +1440,7 @@ async fn run_task_async(cli: &Cli, lang: Lang, task: &str) -> i32 {
         "compaction": config.compaction,
     });
     let compaction = fh_core::compaction_settings(&compaction_config);
+    let out_dir = session_dir.as_ref().map(|dir| dir.join("outputs"));
     let cfg = AgentConfig {
         max_turns: cli.max_turns,
         transcript_path,
@@ -1451,6 +1452,7 @@ async fn run_task_async(cli: &Cli, lang: Lang, task: &str) -> i32 {
         compaction,
         context_window,
         provider: provider_name,
+        out_dir,
         ..AgentConfig::default()
     };
 

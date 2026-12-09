@@ -441,3 +441,157 @@ async fn max_turns_is_a_status_not_an_error() {
     );
     let _ = std::fs::remove_file(transcript);
 }
+
+struct BigExecutor {
+    size: usize,
+}
+
+impl ToolExecutor for BigExecutor {
+    fn run<'a>(
+        &'a self,
+        _command: &'a str,
+        _timeout: Option<Duration>,
+        _cancel: CancellationToken,
+    ) -> Pin<Box<dyn std::future::Future<Output = RunResult> + Send + 'a>> {
+        let stdout = "x".repeat(self.size);
+        let bytes = stdout.len();
+        Box::pin(async move {
+            RunResult {
+                outcome: Outcome::Exited { code: Some(0) },
+                stdout,
+                stderr: String::new(),
+                truncated: false,
+                stdout_bytes: bytes,
+                stderr_bytes: 0,
+                duration: Duration::from_millis(10),
+                timeout: Duration::from_secs(120),
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn full_output_is_written_to_a_file_and_named_in_the_marker() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(serve(listener, vec![sse_tool_call(), sse_text()]));
+
+    let client = ChatClient::new(format!("http://{addr}/v1"), "test-model", None);
+    let executor = BigExecutor { size: 50_000 };
+    let dir = std::env::temp_dir().join(format!("fh-out-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("каталог");
+    let transcript = dir.join("transcript.json");
+    let cfg = AgentConfig {
+        max_turns: 3,
+        transcript_path: transcript.clone(),
+        out_dir: Some(dir.join("outputs")),
+        ..AgentConfig::default()
+    };
+    let mut collect = |_event: &SeqEvent| {};
+
+    run_task(
+        &client,
+        &executor,
+        &cfg,
+        "работай",
+        CancellationToken::new(),
+        &mut collect,
+    )
+    .await
+    .expect("прогон");
+    server.abort();
+
+    let out = dir.join("outputs").join("t001_c1.txt");
+    let saved = std::fs::read_to_string(&out).expect("файл вывода команды");
+    assert!(
+        saved.starts_with("$ echo hi\n"),
+        "файл начинается с команды"
+    );
+    assert_eq!(saved.len(), "$ echo hi\n".len() + 50_000);
+
+    let raw = std::fs::read_to_string(&transcript).expect("транскрипт");
+    let messages: Vec<serde_json::Value> = serde_json::from_str(&raw).expect("json");
+    let content = messages[3]["content"].as_str().expect("результат");
+    assert!(
+        content.contains(&format!("; full output: {}", out.display())),
+        "маркер ссылается на файл: {content}"
+    );
+    assert!(content.contains("chars truncated"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+struct CancellingExecutor {
+    cancel: CancellationToken,
+}
+
+impl ToolExecutor for CancellingExecutor {
+    fn run<'a>(
+        &'a self,
+        _command: &'a str,
+        _timeout: Option<Duration>,
+        _cancel: CancellationToken,
+    ) -> Pin<Box<dyn std::future::Future<Output = RunResult> + Send + 'a>> {
+        let cancel = self.cancel.clone();
+        Box::pin(async move {
+            cancel.cancel();
+            RunResult {
+                outcome: Outcome::Cancelled,
+                stdout: "не должно попасть в контекст".into(),
+                stderr: String::new(),
+                truncated: false,
+                stdout_bytes: 0,
+                stderr_bytes: 0,
+                duration: Duration::from_millis(1),
+                timeout: Duration::from_secs(120),
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_cancelled_call_closes_with_the_interrupted_marker() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(serve(listener, vec![sse_tool_call()]));
+
+    let client = ChatClient::new(format!("http://{addr}/v1"), "test-model", None);
+    let cancel = CancellationToken::new();
+    let executor = CancellingExecutor {
+        cancel: cancel.clone(),
+    };
+    let transcript = std::env::temp_dir().join(format!("fh-cancel-{}.json", std::process::id()));
+    let cfg = AgentConfig {
+        max_turns: 3,
+        transcript_path: transcript.clone(),
+        ..AgentConfig::default()
+    };
+    let mut events: Vec<SeqEvent> = Vec::new();
+    let mut collect = |event: &SeqEvent| events.push(event.clone());
+
+    let error = run_task(&client, &executor, &cfg, "работай", cancel, &mut collect)
+        .await
+        .expect_err("отмена завершает прогон");
+    server.abort();
+    assert!(error.to_string().contains("отменено"), "{error}");
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(&event.event, Event::Error { message } if message == "отменено")),
+        "событие отмены"
+    );
+
+    let raw = std::fs::read_to_string(&transcript).expect("транскрипт");
+    let messages: Vec<serde_json::Value> = serde_json::from_str(&raw).expect("json");
+    let content = messages[3]["content"].as_str().expect("результат");
+    assert_eq!(
+        content, "[interrupted by the user before this finished]",
+        "модель не видит вывод прерванной команды"
+    );
+    assert_eq!(messages[4]["role"], "user");
+    assert!(messages[4]["content"]
+        .as_str()
+        .unwrap()
+        .contains("the user interrupted your previous turn"));
+    let _ = std::fs::remove_file(&transcript);
+}

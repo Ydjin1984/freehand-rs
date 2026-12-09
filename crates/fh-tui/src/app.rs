@@ -1943,6 +1943,7 @@ fn start_turn(
         &mcp_names,
     );
     let images = std::mem::take(&mut app.images);
+    let out_dir = session_dir.join("outputs");
     let mut cfg = AgentConfig {
         max_turns: options.max_turns,
         transcript_path,
@@ -1951,6 +1952,7 @@ fn start_turn(
         session_dir: Some(session_dir),
         context,
         images,
+        out_dir: Some(out_dir),
         usage_sink: Some(UsageSink::new(
             move |input_tokens, output_tokens, cached_tokens| {
                 let _ = usage_tx.send(UiEvent::Usage {
