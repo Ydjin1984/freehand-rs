@@ -14,7 +14,7 @@
 ## Короткий ответ
 
 Полного паритета нет. Из 13 крупных групп ни одна не закрыта полностью: 10 частично, 3 не начаты.
-По объёму: оригинал — ~19,4 тыс. строк Python + ~12,6 тыс. JavaScript, 164 тестаых файлов и 1315 тестовых функций; порт — ~16,1 тыс. строк Rust и 164 теста.
+По объёму: оригинал — ~19,4 тыс. строк Python + ~12,6 тыс. JavaScript, 167 тестовых файлов и 1315 тестовых функций; порт — ~16,1 тыс. строк Rust и 167 тестов.
 
 Главное, чего не хватает для поведения «как оригинал»:
 
@@ -138,7 +138,7 @@
 | Сессии, атомарная запись, resume, undo, импорт Python-сессии | W2, §13, 8 тестов store |
 | TUI: лента веток, две линии, шкала, снимки 80/120/160, ru/en, ASCII | W3, 48 тестов TUI |
 | Поиск `Ctrl-R`/`Ctrl-F`, переходы, редактор, очередь, кэш | W3, живые прогоны |
-| `usage`, шкала, `--context-window`, `/model`, запись токенов | W4-срез, 164 теста |
+| `usage`, шкала, `--context-window`, `/model`, запись токенов | W4-срез, 167 тестов |
 | Anthropic Messages: текст, инструменты, изображения | живой `deepseek-flash`: `Say OK` → `OK`, shell tool → `Get-Location` |
 | `<context>`: environment, AGENTS/CLAUDE, skills, `<mcp_servers>`, `/trust` | юнит-тесты `context.rs`, живой прогон с mock: `has_context=True`, `has_project=True` |
 | `[harness]` статусная строка после хода | тест parity: `[harness] turn 1`, `turn 2` |
@@ -147,7 +147,7 @@
 | Пары вызовов при возобновлении | `repair_tool_pairs`: вызов без результата закрывается `NO_RESULT` сразу после сообщения ассистента, модели добавляется нота | порт `repair_tool_pairs` + 4 юнит-теста |
 | Правка транскрипта | `load_transcript_if_edited`: читает файл до своей записи, принимает и `{"items": …}`, и массив, дописывает хвост текущего хода, модели — нота `(N -> M items…)` | то же + защита системного промпта, если правка его выбросила |
 | изображения: CLI `--image` и TUI `Ctrl-V` | живой запрос: `type=text`, `type=image_url` |
-| MCP HTTP: `tools`/`call` + `<mcp_servers>`-нота | живой `context7`: `resolve-library-id` вернул `/tokio-rs/tokio` |`n| MCP-рукопожатие | версия протокола `2025-06-18`, `notifications/initialized` на обоих транспортах, заголовок `MCP-Protocol-Version` | `fh mcp`: то же; нет `Mcp-Session-Id` и пагинации `tools/list` |
+| MCP HTTP: `tools`/`call` + `<mcp_servers>`-нота | живой `context7`: `resolve-library-id` вернул `/tokio-rs/tokio` |`n| MCP-рукопожатие | версия протокола `2025-06-18`, `notifications/initialized` на обоих транспортах, заголовок `MCP-Protocol-Version` | `fh mcp`: то же; SSE с многострочным `data:` и выбором ответа по `id`; нет `Mcp-Session-Id` и пагинации `tools/list` |
 | TUI UX: меню `/`, mouse scroll, клики по файлам, Shift+Enter, Ctrl-V text/image | снимки `menu_overlay`, `input_path`, `input_paste`; живой ввод |
 | Markdown-рендер ответов | снимок `markdown_render`: заголовки, **жирный**, `код`, блоки, списки, цитаты, правила |
 

@@ -565,12 +565,49 @@ fn find_mcp(server: &str) -> Result<McpServer, String> {
         .ok_or_else(|| format!("MCP-сервер не найден: {server}"))
 }
 
-fn parse_mcp_body(text: &str) -> Result<Value, String> {
-    let payload = text
-        .lines()
-        .find_map(|line| line.strip_prefix("data:").map(str::trim))
-        .unwrap_or(text);
-    serde_json::from_str(payload).map_err(|err| format!("MCP JSON: {err}"))
+/// Разобрать тело ответа MCP: обычный JSON или SSE с (многострочным) `data:`.
+///
+/// Ответ выбирается по идентификатору запроса, уведомления игнорируются.
+fn parse_mcp_body(text: &str, id: Option<u64>) -> Result<Value, String> {
+    let trimmed = text.trim_start();
+    if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        return serde_json::from_str(trimmed).map_err(|err| format!("MCP JSON: {err}"));
+    }
+    let mut payload = String::new();
+    let mut messages: Vec<Value> = Vec::new();
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("data:") {
+            let rest = rest.strip_prefix(' ').unwrap_or(rest);
+            payload.push_str(rest);
+            payload.push('\n');
+            if let Ok(value) = serde_json::from_str::<Value>(payload.trim()) {
+                messages.push(value);
+                payload.clear();
+            }
+            continue;
+        }
+        if line.trim().is_empty() {
+            payload.clear();
+        }
+    }
+    if messages.is_empty() {
+        return serde_json::from_str(text.trim()).map_err(|err| format!("MCP JSON: {err}"));
+    }
+    if let Some(id) = id {
+        if let Some(found) = messages
+            .iter()
+            .find(|value| value.get("id").and_then(Value::as_u64) == Some(id))
+        {
+            return Ok(found.clone());
+        }
+    }
+    messages
+        .iter()
+        .rev()
+        .find(|value| value.get("result").is_some() || value.get("error").is_some())
+        .cloned()
+        .or_else(|| messages.last().cloned())
+        .ok_or_else(|| "MCP: пустой ответ".to_string())
 }
 
 /// Версия протокола MCP, объявляемая серверу (как в оригинале).
@@ -629,7 +666,7 @@ fn mcp_send(
     if id.is_none() {
         return Ok(Value::Null);
     }
-    let value = parse_mcp_body(&text)?;
+    let value = parse_mcp_body(&text, id)?;
     if let Some(error) = value.get("error") {
         return Err(format!("MCP {method}: {error}"));
     }
@@ -2322,7 +2359,30 @@ mod mcp_tests {
     #[test]
     fn parses_sse_payload() {
         let body = "event: message\ndata: {\"result\":{\"tools\":[]}}\n\n";
-        let value = parse_mcp_body(body).expect("json");
+        let value = parse_mcp_body(body, Some(1)).expect("json");
         assert_eq!(value["result"]["tools"], json!([]));
+    }
+
+    #[test]
+    fn parses_a_multiline_data_event() {
+        let body = "event: message\ndata: {\"id\":2,\ndata: \"result\":{\"ok\":true}}\n\n";
+        let value = parse_mcp_body(body, Some(2)).expect("json");
+        assert_eq!(value["result"]["ok"], json!(true));
+    }
+
+    #[test]
+    fn picks_the_answer_by_id_and_skips_notifications() {
+        let body = "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n\
+data: {\"id\":7,\"result\":{\"tools\":[1]}}\n\n";
+        let value = parse_mcp_body(body, Some(7)).expect("json");
+        assert_eq!(value["result"]["tools"], json!([1]));
+    }
+
+    #[test]
+    fn takes_the_last_answer_when_the_id_is_unknown() {
+        let body =
+            "data: {\"id\":1,\"result\":{\"a\":1}}\n\ndata: {\"id\":2,\"result\":{\"a\":2}}\n\n";
+        let value = parse_mcp_body(body, Some(99)).expect("json");
+        assert_eq!(value["result"]["a"], json!(2));
     }
 }
