@@ -29,7 +29,7 @@ otifications/initialized и на HTTP, заголовок MCP-Protocol-Version |
 
 ### Проверки
 
-- 174 теста, 19 снимков TUI; интеграционный тест сжатия на mock-провайдере.
+- 175 тестов, 19 снимков TUI; интеграционный тест сжатия на mock-провайдере.
 - fmt, clippy `-D warnings`, release-сборка.
 
 ## 1.0.0 — 2026-12-09

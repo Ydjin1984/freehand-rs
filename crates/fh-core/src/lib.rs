@@ -171,6 +171,8 @@ pub struct AgentConfig {
     pub max_cost_usd: Option<f64>,
     /// Просить модель коротко отчитываться о прогрессе.
     pub progress_updates: bool,
+    /// Очередь сообщений внутри прогона.
+    pub steering: Option<Steering>,
 }
 
 impl Default for AgentConfig {
@@ -193,6 +195,7 @@ impl Default for AgentConfig {
             pricing: None,
             max_cost_usd: None,
             progress_updates: false,
+            steering: None,
         }
     }
 }
@@ -275,6 +278,39 @@ pub fn shell_tool(description: &str) -> Value {
             }
         }
     })
+}
+
+/// Очередь сообщений, приходящих в живой прогон (steering).
+///
+/// Человек может дописать указание, пока модель работает: текст уходит в
+/// следующий запрос, не дожидаясь конца прогона.
+#[derive(Debug, Clone, Default)]
+pub struct Steering {
+    queue: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl Steering {
+    /// Пустая очередь.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Положить сообщение; его увидит ближайший запрос.
+    pub fn push(&self, text: impl Into<String>) {
+        if let Ok(mut queue) = self.queue.lock() {
+            queue.push(text.into());
+        }
+    }
+
+    /// Забрать все накопившиеся сообщения.
+    #[must_use]
+    pub fn drain(&self) -> Vec<String> {
+        self.queue
+            .lock()
+            .map(|mut queue| std::mem::take(&mut *queue))
+            .unwrap_or_default()
+    }
 }
 
 /// Расход токенов запроса сводки: входит в метр и стоимость прогона.
@@ -718,6 +754,13 @@ before they returned; each got an error result. Re-run them if still needed."
             );
             finish_snapshot(snapshots.as_ref(), checkpoint.as_ref());
             return Err(AgentError::Stream("отменено".into()));
+        }
+
+        // Сообщения, пришедшие во время прогона: уходят в этот же запрос.
+        if let Some(steering) = &cfg.steering {
+            for text in steering.drain() {
+                messages.push(json!({ "role": "user", "content": text }));
+            }
         }
 
         // Правка transcript.json важнее нашей версии: принимаем её до запроса.

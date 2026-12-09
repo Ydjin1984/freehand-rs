@@ -840,3 +840,81 @@ async fn a_classifier_refusal_ends_the_turn_and_keeps_nothing() {
     assert!(!raw.contains("нельзя"), "ответ отказа не сохранён: {raw}");
     let _ = std::fs::remove_file(&transcript);
 }
+
+struct SteeringExecutor {
+    steering: fh_core::Steering,
+}
+
+impl ToolExecutor for SteeringExecutor {
+    fn run<'a>(
+        &'a self,
+        _command: &'a str,
+        _timeout: Option<Duration>,
+        _cancel: CancellationToken,
+    ) -> Pin<Box<dyn std::future::Future<Output = RunResult> + Send + 'a>> {
+        let steering = self.steering.clone();
+        Box::pin(async move {
+            steering.push("новое указание человека");
+            RunResult {
+                outcome: Outcome::Exited { code: Some(0) },
+                stdout: "hi\n".into(),
+                stderr: String::new(),
+                truncated: false,
+                stdout_bytes: 3,
+                stderr_bytes: 0,
+                duration: Duration::from_millis(2),
+                timeout: Duration::from_secs(120),
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_message_sent_during_the_run_reaches_the_next_request() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(serve(listener, vec![sse_tool_call(), sse_text()]));
+
+    let client = ChatClient::new(format!("http://{addr}/v1"), "test-model", None);
+    let steering = fh_core::Steering::new();
+    let executor = SteeringExecutor {
+        steering: steering.clone(),
+    };
+    let transcript = std::env::temp_dir().join(format!("fh-steer-{}.json", std::process::id()));
+    let cfg = AgentConfig {
+        max_turns: 4,
+        transcript_path: transcript.clone(),
+        steering: Some(steering.clone()),
+        ..AgentConfig::default()
+    };
+    let mut collect = |_event: &SeqEvent| {};
+
+    run_task(
+        &client,
+        &executor,
+        &cfg,
+        "работай",
+        CancellationToken::new(),
+        &mut collect,
+    )
+    .await
+    .expect("прогон");
+    server.abort();
+    assert!(steering.drain().is_empty(), "очередь вычитана");
+
+    let raw = std::fs::read_to_string(&transcript).expect("транскрипт");
+    assert!(
+        raw.contains("новое указание человека"),
+        "текст ушёл в транскрипт: {raw}"
+    );
+    let messages: Vec<serde_json::Value> = serde_json::from_str(&raw).expect("json");
+    let position = messages
+        .iter()
+        .position(|message| message["content"] == "новое указание человека")
+        .expect("сообщение в транскрипте");
+    assert!(
+        messages[position]["role"] == "user",
+        "как сообщение человека"
+    );
+    let _ = std::fs::remove_file(&transcript);
+}
