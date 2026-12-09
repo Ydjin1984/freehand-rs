@@ -723,7 +723,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("каталог");
         let pid_file = dir.join("child.pid");
         let script = format!(
-            "$p = Start-Process -FilePath pwsh -ArgumentList '-NoProfile','-Command','Start-Sleep 30' -PassThru; \
+            "$p = Start-Process -FilePath pwsh -ArgumentList '-NoProfile','-Command','Start-Sleep 30' -WindowStyle Hidden -PassThru; \
              $p.Id | Out-File -FilePath '{}' -Encoding ascii; Start-Sleep 30",
             pid_file.display()
         );
