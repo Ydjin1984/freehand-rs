@@ -14,7 +14,7 @@
 ## Короткий ответ
 
 Полного паритета нет. Из 13 крупных групп ни одна не закрыта полностью: 10 частично, 3 не начаты.
-По объёму: оригинал — ~19,4 тыс. строк Python + ~12,6 тыс. JavaScript, 151 тестых файлов и 1315 тестовых функций; порт — ~16,1 тыс. строк Rust и 151 тест.
+По объёму: оригинал — ~19,4 тыс. строк Python + ~12,6 тыс. JavaScript, 154 тестаых файлов и 1315 тестовых функций; порт — ~16,1 тыс. строк Rust и 154 теста.
 
 Главное, чего не хватает для поведения «как оригинал»:
 
@@ -138,11 +138,12 @@
 | Сессии, атомарная запись, resume, undo, импорт Python-сессии | W2, §13, 8 тестов store |
 | TUI: лента веток, две линии, шкала, снимки 80/120/160, ru/en, ASCII | W3, 48 тестов TUI |
 | Поиск `Ctrl-R`/`Ctrl-F`, переходы, редактор, очередь, кэш | W3, живые прогоны |
-| `usage`, шкала, `--context-window`, `/model`, запись токенов | W4-срез, 151 тест |
+| `usage`, шкала, `--context-window`, `/model`, запись токенов | W4-срез, 154 теста |
 | Anthropic Messages: текст, инструменты, изображения | живой `deepseek-flash`: `Say OK` → `OK`, shell tool → `Get-Location` |
 | `<context>`: environment, AGENTS/CLAUDE, skills, `<mcp_servers>`, `/trust` | юнит-тесты `context.rs`, живой прогон с mock: `has_context=True`, `has_project=True` |
 | `[harness]` статусная строка после хода | тест parity: `[harness] turn 1`, `turn 2` |
-| retry/backoff на 408/429/5xx | `fh-providers`, тесты `retry_delay_is_bounded`, `retryable_statuses` |
+| retry/backoff | политика оригинала: до 4 повторов, пауза `0.2·2^n` с, `Retry-After` до 120 с; повторяются 5xx, 408/409 и 429 с советом сервера или кодом `rate_limit_*`; `NON_RETRYABLE_CODES` (18 кодов) и переполнение контекста не повторяются | `fh-providers`, тесты `retryable_statuses`, `non_retryable_codes_and_overflow_stop_retries`, живые тесты 500→200 и `invalid_api_key` без паузы |
+| Отложено: повтор после обрыва потока | `stream_max_retries=5`, отдельный слой | нет; обрыв стрима завершает прогон |
 | изображения: CLI `--image` и TUI `Ctrl-V` | живой запрос: `type=text`, `type=image_url` |
 | MCP HTTP: `tools`/`call` + `<mcp_servers>`-нота | живой `context7`: `resolve-library-id` вернул `/tokio-rs/tokio` |
 | TUI UX: меню `/`, mouse scroll, клики по файлам, Shift+Enter, Ctrl-V text/image | снимки `menu_overlay`, `input_path`, `input_paste`; живой ввод |

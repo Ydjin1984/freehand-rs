@@ -641,33 +641,7 @@ pub fn overflow(error: &ProviderError) -> bool {
         ProviderError::Network(body) => (None, body.as_str()),
         ProviderError::Protocol(body) => (None, body.as_str()),
     };
-    let body = body.to_lowercase();
-    if body.contains("rate limit") || body.contains("too many requests") || body.contains("throttl")
-    {
-        return false;
-    }
-    if status == Some(413) || body.contains("context_length_exceeded") {
-        return true;
-    }
-    const PATTERNS: &[&str] = &[
-        "maximum context",
-        "maximum prompt length",
-        "exceeded model token limit",
-        "context window exceeds",
-        "reduce the length of the messages",
-        "exceeds the available context size",
-        "exceeded the model's context size",
-        "prompt is too long",
-        "prompt too long",
-        "input token count",
-        "too many input tokens",
-    ];
-    if PATTERNS.iter().any(|pattern| body.contains(pattern)) {
-        return true;
-    }
-    let compact: String = body.split_whitespace().collect::<Vec<_>>().join(" ");
-    (compact.contains("context length") || compact.contains("context window"))
-        && (compact.contains("exceed") || compact.contains("limit") || compact.contains("too long"))
+    status == Some(413) || fh_providers::is_overflow_body(body)
 }
 
 #[cfg(test)]

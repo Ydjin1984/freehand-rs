@@ -154,40 +154,14 @@ impl ChatClient {
             body["enable_thinking"] = json!(true);
         }
 
-        let mut attempt = 0u32;
-        let resp = loop {
+        let resp = send_with_retries(|| {
             let mut req = self.http.post(&url).json(&body);
             if let Some(key) = &self.api_key {
                 req = req.bearer_auth(key);
             }
-            match req.send().await {
-                Ok(response) if response.status().is_success() => break response,
-                Ok(response) => {
-                    let status = response.status();
-                    if attempt < MAX_RETRIES && is_retryable(status.as_u16()) {
-                        let delay = retry_delay(attempt, response.headers().get("retry-after"));
-                        attempt += 1;
-                        tokio::time::sleep(delay).await;
-                        continue;
-                    }
-                    let body = response.text().await.unwrap_or_default();
-                    let body = body.chars().take(500).collect::<String>();
-                    return Err(ProviderError::Http {
-                        status: status.as_u16(),
-                        body,
-                    });
-                }
-                Err(err) if attempt < MAX_RETRIES => {
-                    let delay = retry_delay(attempt, None);
-                    attempt += 1;
-                    tokio::time::sleep(delay).await;
-                    if attempt > MAX_RETRIES {
-                        return Err(ProviderError::Network(err.to_string()));
-                    }
-                }
-                Err(err) => return Err(ProviderError::Network(err.to_string())),
-            }
-        };
+            req
+        })
+        .await?;
 
         let (tx, rx) = tokio::sync::mpsc::channel(64);
         tokio::spawn(async move {
@@ -234,40 +208,14 @@ impl ChatClient {
             body["reasoning"] = json!({"effort": effort});
         }
         let url = responses_url(&self.base);
-        let mut attempt = 0u32;
-        let resp = loop {
+        let resp = send_with_retries(|| {
             let mut req = self.http.post(&url).json(&body);
             if let Some(key) = &self.api_key {
                 req = req.bearer_auth(key);
             }
-            match req.send().await {
-                Ok(response) if response.status().is_success() => break response,
-                Ok(response) => {
-                    let status = response.status();
-                    if attempt < MAX_RETRIES && is_retryable(status.as_u16()) {
-                        let delay = retry_delay(attempt, response.headers().get("retry-after"));
-                        attempt += 1;
-                        tokio::time::sleep(delay).await;
-                        continue;
-                    }
-                    let body = response.text().await.unwrap_or_default();
-                    let body = body.chars().take(500).collect::<String>();
-                    return Err(ProviderError::Http {
-                        status: status.as_u16(),
-                        body,
-                    });
-                }
-                Err(err) if attempt < MAX_RETRIES => {
-                    let delay = retry_delay(attempt, None);
-                    attempt += 1;
-                    tokio::time::sleep(delay).await;
-                    if attempt > MAX_RETRIES {
-                        return Err(ProviderError::Network(err.to_string()));
-                    }
-                }
-                Err(err) => return Err(ProviderError::Network(err.to_string())),
-            }
-        };
+            req
+        })
+        .await?;
         let value: Value = resp
             .json()
             .await
@@ -359,42 +307,16 @@ impl ChatClient {
             body["max_tokens"] = json!(8192);
         }
         let url = anthropic_url(&self.base);
-        let mut attempt = 0u32;
-        let resp = loop {
+        let resp = send_with_retries(|| {
             let mut req = self.http.post(&url).json(&body);
             if let Some(key) = &self.api_key {
                 req = req
                     .header("x-api-key", key)
                     .header("anthropic-version", "2023-06-01");
             }
-            match req.send().await {
-                Ok(response) if response.status().is_success() => break response,
-                Ok(response) => {
-                    let status = response.status();
-                    if attempt < MAX_RETRIES && is_retryable(status.as_u16()) {
-                        let delay = retry_delay(attempt, response.headers().get("retry-after"));
-                        attempt += 1;
-                        tokio::time::sleep(delay).await;
-                        continue;
-                    }
-                    let body = response.text().await.unwrap_or_default();
-                    let body = body.chars().take(500).collect::<String>();
-                    return Err(ProviderError::Http {
-                        status: status.as_u16(),
-                        body,
-                    });
-                }
-                Err(err) if attempt < MAX_RETRIES => {
-                    let delay = retry_delay(attempt, None);
-                    attempt += 1;
-                    tokio::time::sleep(delay).await;
-                    if attempt > MAX_RETRIES {
-                        return Err(ProviderError::Network(err.to_string()));
-                    }
-                }
-                Err(err) => return Err(ProviderError::Network(err.to_string())),
-            }
-        };
+            req
+        })
+        .await?;
 
         let value: Value = resp
             .json()
@@ -808,11 +730,132 @@ async fn emit_delta(
     Ok(())
 }
 
-const MAX_RETRIES: u32 = 2;
-const RETRY_BASE: std::time::Duration = std::time::Duration::from_millis(300);
+/// Сколько раз повторяется запрос (оригинал: `request_max_retries`).
+const REQUEST_MAX_RETRIES: u32 = 4;
+/// База экспоненциальной паузы между попытками (оригинал: `RETRY_DELAY_S`).
+const RETRY_BASE: std::time::Duration = std::time::Duration::from_millis(200);
+/// Предел паузы по заголовку `Retry-After`.
+const MAX_RETRY_AFTER: u64 = 120;
 
-fn is_retryable(status: u16) -> bool {
-    status == 408 || status == 409 || status == 429 || status >= 500
+/// Коды ошибок, которые повтор не исправит (список оригинала).
+const NON_RETRYABLE_CODES: &[&str] = &[
+    "subscription_sharing_usage_limit_exceeded",
+    "subscription_sharing_user_not_eligible",
+    "subscription_sharing_unsupported_capability",
+    "subscription_sharing_route_not_supported",
+    "subscription_sharing_invalid_user",
+    "chatpass_v2_scope_not_authorized",
+    "chatpass_v2_invalid_authorization_context",
+    "insufficient_quota",
+    "quota_exceeded",
+    "usage_limit_reached",
+    "billing_hard_limit_reached",
+    "invalid_api_key",
+    "authentication_error",
+    "permission_error",
+    "invalid_request_error",
+    "context_length_exceeded",
+    "model_not_found",
+    "content_policy_violation",
+];
+
+/// Код ошибки из тела ответа (`"code": "..."`), если он есть.
+#[must_use]
+pub fn error_code(body: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(body).ok()?;
+    let code = value
+        .get("error")
+        .and_then(|error| error.get("code"))
+        .or_else(|| value.get("code"))?;
+    code.as_str().map(str::to_string)
+}
+
+/// Повторять ли ответ: только 5xx, 408/409 и 429 с советом сервера.
+fn retryable_response(status: u16, body: &str, has_retry_after: bool) -> bool {
+    if non_retryable_body(body) || is_overflow_body(body) {
+        return false;
+    }
+    status >= 500
+        || status == 408
+        || status == 409
+        || (status == 429
+            && (has_retry_after
+                || matches!(
+                    error_code(body).as_deref(),
+                    Some("rate_limit_exceeded" | "rate_limit_error")
+                )))
+}
+
+fn non_retryable_body(body: &str) -> bool {
+    NON_RETRYABLE_CODES.iter().any(|code| body.contains(code))
+}
+
+/// Тело ответа говорит, что контекст не помещается: повтор бесполезен.
+#[must_use]
+pub fn is_overflow_body(body: &str) -> bool {
+    let body = body.to_lowercase();
+    if body.contains("rate limit") || body.contains("too many requests") || body.contains("throttl")
+    {
+        return false;
+    }
+    if body.contains("context_length_exceeded") {
+        return true;
+    }
+    const PATTERNS: &[&str] = &[
+        "maximum context",
+        "maximum prompt length",
+        "exceeded model token limit",
+        "context window exceeds",
+        "reduce the length of the messages",
+        "exceeds the available context size",
+        "exceeded the model's context size",
+        "prompt is too long",
+        "prompt too long",
+        "too many input tokens",
+    ];
+    if PATTERNS.iter().any(|pattern| body.contains(pattern)) {
+        return true;
+    }
+    let compact: String = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    (compact.contains("context length") || compact.contains("context window"))
+        && (compact.contains("exceed") || compact.contains("limit") || compact.contains("too long"))
+}
+
+/// Отправить запрос с повторами по правилам оригинала.
+async fn send_with_retries<F>(make: F) -> Result<reqwest::Response, ProviderError>
+where
+    F: Fn() -> reqwest::RequestBuilder,
+{
+    let mut attempt = 0u32;
+    loop {
+        let response = match make().send().await {
+            Ok(response) => response,
+            Err(err) => {
+                if attempt < REQUEST_MAX_RETRIES {
+                    let delay = retry_delay(attempt, None);
+                    attempt += 1;
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                return Err(ProviderError::Network(err.to_string()));
+            }
+        };
+        if response.status().is_success() {
+            return Ok(response);
+        }
+        let status = response.status().as_u16();
+        let retry_after = response.headers().get("retry-after").cloned();
+        let body = response.text().await.unwrap_or_default();
+        if attempt < REQUEST_MAX_RETRIES && retryable_response(status, &body, retry_after.is_some())
+        {
+            let delay = retry_delay(attempt, retry_after.as_ref());
+            attempt += 1;
+            tokio::time::sleep(delay).await;
+            continue;
+        }
+        let body: String = body.chars().take(500).collect();
+        return Err(ProviderError::Http { status, body });
+    }
 }
 
 fn retry_delay(
@@ -822,11 +865,11 @@ fn retry_delay(
     if let Some(value) = retry_after {
         if let Ok(text) = value.to_str() {
             if let Ok(seconds) = text.trim().parse::<u64>() {
-                return std::time::Duration::from_secs(seconds.min(5));
+                return std::time::Duration::from_secs(seconds.min(MAX_RETRY_AFTER));
             }
         }
     }
-    RETRY_BASE * 2u32.pow(attempt.min(3))
+    RETRY_BASE * 2u32.pow(attempt.min(16))
 }
 
 fn usage_from(value: &Value) -> Option<(u64, u64, u64)> {
@@ -894,22 +937,64 @@ mod tests {
 
     #[test]
     fn retry_delay_is_bounded() {
-        assert_eq!(retry_delay(0, None), std::time::Duration::from_millis(300));
-        assert_eq!(retry_delay(3, None), std::time::Duration::from_millis(2400));
+        assert_eq!(retry_delay(0, None), std::time::Duration::from_millis(200));
+        assert_eq!(retry_delay(4, None), std::time::Duration::from_millis(3200));
         let header = reqwest::header::HeaderValue::from_static("1");
         assert_eq!(
             retry_delay(0, Some(&header)),
             std::time::Duration::from_secs(1)
         );
+        let huge = reqwest::header::HeaderValue::from_static("9999");
+        assert_eq!(
+            retry_delay(0, Some(&huge)),
+            std::time::Duration::from_secs(MAX_RETRY_AFTER)
+        );
     }
 
     #[test]
     fn retryable_statuses() {
-        assert!(is_retryable(429));
-        assert!(is_retryable(500));
-        assert!(is_retryable(408));
-        assert!(!is_retryable(400));
-        assert!(!is_retryable(404));
+        // 5xx повторяем; 429 — только с советом сервера или кодом rate_limit.
+        assert!(retryable_response(500, "{}", false));
+        assert!(retryable_response(503, "{}", false));
+        assert!(retryable_response(408, "{}", false));
+        assert!(retryable_response(429, "{}", true));
+        assert!(retryable_response(
+            429,
+            r#"{"error":{"code":"rate_limit_exceeded"}}"#,
+            false
+        ));
+        assert!(!retryable_response(429, "{}", false));
+        assert!(!retryable_response(400, "{}", false));
+        assert!(!retryable_response(404, "{}", false));
+    }
+
+    #[test]
+    fn non_retryable_codes_and_overflow_stop_retries() {
+        assert!(!retryable_response(
+            500,
+            r#"{"error":{"code":"invalid_api_key"}}"#,
+            false
+        ));
+        assert!(!retryable_response(
+            500,
+            r#"{"error":{"code":"insufficient_quota"}}"#,
+            false
+        ));
+        assert!(!retryable_response(
+            500,
+            "maximum context length is 8192 tokens",
+            false
+        ));
+        assert_eq!(
+            error_code(r#"{"error":{"code":"model_not_found"}}"#).as_deref(),
+            Some("model_not_found")
+        );
+        assert!(is_overflow_body(
+            "This model's maximum context length is 8192 tokens"
+        ));
+        assert!(!is_overflow_body(
+            "rate limit reached: context window exceeded"
+        ));
     }
 
     #[test]
@@ -1042,4 +1127,67 @@ mod tests {
         assert_eq!(responses_url("https://x/v1"), "https://x/v1/responses");
         assert_eq!(responses_url("https://x"), "https://x/v1/responses");
     }
+}
+
+#[tokio::test]
+async fn a_500_is_retried_and_then_succeeds() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        for attempt in 0..2 {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buffer = [0u8; 4096];
+            let _ = socket.read(&mut buffer).await;
+            let (status, body) = if attempt == 0 {
+                ("500 Internal Server Error", "boom")
+            } else {
+                ("200 OK", "data: [DONE]\n\n")
+            };
+            let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+            let _ = socket.write_all(response.as_bytes()).await;
+        }
+    });
+    let client = ChatClient::new(format!("http://{addr}/v1"), "test", None);
+    let mut rx = client
+        .stream(&[json!({"role": "user", "content": "привет"})], &[])
+        .await
+        .expect("вторая попытка проходит");
+    while rx.recv().await.is_some() {}
+}
+
+#[tokio::test]
+async fn a_non_retryable_code_fails_at_once() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let Ok((mut socket, _)) = listener.accept().await else {
+            return;
+        };
+        let mut buffer = [0u8; 4096];
+        let _ = socket.read(&mut buffer).await;
+        let body = r#"{"error":{"code":"invalid_api_key"}}"#;
+        let response = format!(
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+        let _ = socket.write_all(response.as_bytes()).await;
+    });
+    let client = ChatClient::new(format!("http://{addr}/v1"), "test", None);
+    let started = std::time::Instant::now();
+    let error = client
+        .stream(&[json!({"role": "user", "content": "привет"})], &[])
+        .await
+        .expect_err("повтор бесполезен");
+    assert!(error.to_string().contains("invalid_api_key"), "{error}");
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(150),
+        "без паузы перед повтором"
+    );
 }
