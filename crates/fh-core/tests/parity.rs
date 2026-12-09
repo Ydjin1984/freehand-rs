@@ -595,3 +595,75 @@ async fn a_cancelled_call_closes_with_the_interrupted_marker() {
         .contains("the user interrupted your previous turn"));
     let _ = std::fs::remove_file(&transcript);
 }
+
+fn sse_tool_call_with_usage(input_tokens: u64) -> String {
+    let chunk = serde_json::json!({
+        "choices": [{
+            "delta": {
+                "tool_calls": [{
+                    "index": 0,
+                    "id": "call_1",
+                    "function": { "name": "shell", "arguments": "{\"command\":\"echo hi\"}" }
+                }]
+            }
+        }],
+        "usage": { "prompt_tokens": input_tokens, "completion_tokens": 0 }
+    });
+    format!("data: {chunk}\n\ndata: [DONE]\n\n")
+}
+
+#[tokio::test]
+async fn max_cost_stops_the_run_and_the_status_line_shows_the_cost() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(serve(listener, vec![sse_tool_call_with_usage(1000)]));
+
+    let client = ChatClient::new(format!("http://{addr}/v1"), "test-model", None);
+    let executor = FakeExecutor {
+        stdout: "hi\n".into(),
+    };
+    let transcript = std::env::temp_dir().join(format!("fh-cost-{}.json", std::process::id()));
+    let cfg = AgentConfig {
+        max_turns: 5,
+        transcript_path: transcript.clone(),
+        pricing: Some(fh_store::Pricing {
+            input: 1000.0,
+            output: 0.0,
+            cache_read: 0.0,
+        }),
+        max_cost_usd: Some(0.5),
+        ..AgentConfig::default()
+    };
+    let mut events: Vec<SeqEvent> = Vec::new();
+    let mut collect = |event: &SeqEvent| events.push(event.clone());
+
+    let error = run_task(
+        &client,
+        &executor,
+        &cfg,
+        "работай",
+        CancellationToken::new(),
+        &mut collect,
+    )
+    .await
+    .expect_err("предел стоимости — остановка");
+    server.abort();
+    match error {
+        AgentError::Stopped { status, summary } => {
+            assert_eq!(status.as_str(), "stopped_max_cost");
+            assert_eq!(status.exit_code(), 0);
+            assert!(summary.contains("max_cost_usd=0.5 reached"), "{summary}");
+        }
+        other => panic!("ожидалась остановка по стоимости: {other}"),
+    }
+    assert!(events
+        .iter()
+        .any(|event| matches!(&event.event, Event::Stopped { status, .. } if status == "stopped_max_cost")));
+
+    let raw = std::fs::read_to_string(&transcript).expect("транскрипт");
+    assert!(
+        raw.contains(" | $1.00 | "),
+        "статусная строка содержит стоимость: {raw}"
+    );
+    let _ = std::fs::remove_file(&transcript);
+}

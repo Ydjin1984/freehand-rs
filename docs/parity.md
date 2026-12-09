@@ -14,7 +14,7 @@
 ## Короткий ответ
 
 Полного паритета нет. Из 13 крупных групп ни одна не закрыта полностью: 10 частично, 3 не начаты.
-По объёму: оригинал — ~19,4 тыс. строк Python + ~12,6 тыс. JavaScript, 150 тестовых файлов и 1315 тестовых функций; порт — ~16,1 тыс. строк Rust и 150 тестов.
+По объёму: оригинал — ~19,4 тыс. строк Python + ~12,6 тыс. JavaScript, 151 тестых файлов и 1315 тестовых функций; порт — ~16,1 тыс. строк Rust и 151 тест.
 
 Главное, чего не хватает для поведения «как оригинал»:
 
@@ -57,9 +57,9 @@
 
 ## Статусы прогона
 
-Остановка условием — не ошибка: `AgentError::Stopped` с `RunStatus` (`stopped_max_turns`, `context_full`, `stopped_max_cost`, `stopped_usage_limit`, `stopped_refusal`) и событием `stopped` в NDJSON. Код выхода headless — 0 у всех, кроме `stopped_usage_limit` (1), как `return 1 if status in ("error", "stopped_usage_limit") else 0` в оригинале. `max_turns` по умолчанию 1000.
+Остановка условием — не ошибка: `AgentError::Stopped` с `RunStatus` (`stopped_max_turns`, `context_full`, `stopped_max_cost`, `stopped_usage_limit`, `stopped_refusal`) и событием `stopped` в NDJSON. Код выхода headless — 0 у всех, кроме `stopped_usage_limit` (1), как `return 1 if status in ("error", "stopped_usage_limit") else 0` в оригинале. `max_turns` по умолчанию 1000, `--max-cost` останавливает прогон по `stopped_max_cost`.
 
-Осталось: `max_cost_usd`, `stopped_refusal` (разбор отказа классификатора), `progress_updates`.
+Осталось: `stopped_refusal` (разбор отказа классификатора), `progress_updates`, длинные тарифы (`LONG_CONTEXT_ABOVE`).
 
 ## Важное ограничение
 
@@ -71,7 +71,7 @@
 |---|---|---|---|
 | Цикл, инструмент, транскрипт | один `bash`, правки транскрипта между ходами, отмена | `shell`/PowerShell, правки между ходами, отмена, Job Object | частично: нет статусной строки, изображений, retry |
 | Контекст первого сообщения | environment + AGENTS/CLAUDE + skills + MCP | environment + AGENTS/CLAUDE + skills + `<mcp>` | частично |
-| Метр, стоимость, лимиты | токены, cached, cost, context window, max_cost | usage, cached, cost по `pricing`, шкала, `--context-window`; без лимитов | частично |
+| Метр, стоимость, лимиты | токены, cached, cost, context window, max_cost | usage, cached, cost по `pricing` в статусной строке, шкала, `--context-window`, `--max-cost` | частично |
 | Сессии | create/resume/fork/rename/export/rm/stats/gc | create/resume/import/undo | частично |
 | TUI | 20 клавиш, 25 слэш-команд, `!`/`@` | основные клавиши, 4 команды | частично |
 | CLI | 15 подкоманд, `-c`/`--resume`/`--fork`/`--effort` | 6 подкоманд (doctor, models, mcp, sessions, plan, undo) | частично |
@@ -138,7 +138,7 @@
 | Сессии, атомарная запись, resume, undo, импорт Python-сессии | W2, §13, 8 тестов store |
 | TUI: лента веток, две линии, шкала, снимки 80/120/160, ru/en, ASCII | W3, 48 тестов TUI |
 | Поиск `Ctrl-R`/`Ctrl-F`, переходы, редактор, очередь, кэш | W3, живые прогоны |
-| `usage`, шкала, `--context-window`, `/model`, запись токенов | W4-срез, 150 тестов |
+| `usage`, шкала, `--context-window`, `/model`, запись токенов | W4-срез, 151 тест |
 | Anthropic Messages: текст, инструменты, изображения | живой `deepseek-flash`: `Say OK` → `OK`, shell tool → `Get-Location` |
 | `<context>`: environment, AGENTS/CLAUDE, skills, `<mcp_servers>`, `/trust` | юнит-тесты `context.rs`, живой прогон с mock: `has_context=True`, `has_project=True` |
 | `[harness]` статусная строка после хода | тест parity: `[harness] turn 1`, `turn 2` |

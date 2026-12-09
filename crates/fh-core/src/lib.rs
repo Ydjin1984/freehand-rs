@@ -159,6 +159,10 @@ pub struct AgentConfig {
     pub provider: String,
     /// Каталог полного вывода команд (`outputs/` сессии); None — файлы не пишутся.
     pub out_dir: Option<PathBuf>,
+    /// Цены модели за миллион токенов; None — стоимость неизвестна и не показывается.
+    pub pricing: Option<fh_store::Pricing>,
+    /// Предел стоимости прогона в долларах.
+    pub max_cost_usd: Option<f64>,
 }
 
 impl Default for AgentConfig {
@@ -178,6 +182,8 @@ impl Default for AgentConfig {
             context_window: None,
             provider: "openai-chat".to_string(),
             out_dir: None,
+            pricing: None,
+            max_cost_usd: None,
         }
     }
 }
@@ -482,6 +488,7 @@ pub async fn run_task_with(
     let mut output_tokens = 0u64;
     let mut cached_tokens = 0u64;
     let mut last_context = 0u64;
+    let mut cost_usd = 0.0f64;
     let request_key = compaction::request_fingerprint(
         client.model(),
         &cfg.provider,
@@ -527,6 +534,18 @@ pub async fn run_task_with(
                 &mut seq,
             )
             .await;
+        }
+
+        if let Some(limit) = cfg.max_cost_usd {
+            if cost_usd >= limit {
+                let stopped = AgentError::Stopped {
+                    status: RunStatus::MaxCost,
+                    summary: format!("max_cost_usd={limit} reached"),
+                };
+                emit_stop(on_event, &mut seq, &stopped);
+                finish_snapshot(snapshots.as_ref(), checkpoint.as_ref());
+                return Err(stopped);
+            }
         }
 
         let mut rx = match client.stream(&messages, std::slice::from_ref(&tool)).await {
@@ -600,6 +619,9 @@ pub async fn run_task_with(
                     output_tokens = output_tokens.saturating_add(request_output);
                     cached_tokens = cached_tokens.saturating_add(request_cached);
                     last_context = request_input;
+                    if let Some(pricing) = &cfg.pricing {
+                        cost_usd += pricing.cost(request_input, request_output, request_cached);
+                    }
                     if let Some(sink) = &cfg.usage_sink {
                         sink.report(request_input, request_output, request_cached);
                     }
@@ -671,6 +693,7 @@ no final answer was received";
                 input_tokens,
                 output_tokens,
                 cached_tokens,
+                cfg.pricing.as_ref().map(|_| cost_usd),
                 started,
             );
             write_transcript(&cfg.transcript_path, &messages)?;
@@ -822,6 +845,7 @@ no final answer was received";
             input_tokens,
             output_tokens,
             cached_tokens,
+            cfg.pricing.as_ref().map(|_| cost_usd),
             started,
         );
         write_transcript(&cfg.transcript_path, &messages)?;
@@ -1097,18 +1121,23 @@ fn append_status(
     input: u64,
     output: u64,
     cached: u64,
+    cost: Option<f64>,
     started: Instant,
 ) {
     if !cfg.status_line {
         return;
     }
     let seconds = started.elapsed().as_secs_f64();
+    let cost = match cost {
+        Some(cost) => format!(" | ${cost:.2}"),
+        None => String::new(),
+    };
     let window = match cfg.context_window {
         Some(window) => format!(" / {}", thousands(window)),
         None => String::new(),
     };
     let note = format!(
-        "[harness] turn {turn} | context {}{window} tokens | total in {} (cached {}) out {} | {:.1} min elapsed",
+        "[harness] turn {turn} | context {}{window} tokens | total in {} (cached {}) out {}{cost} | {:.1} min elapsed",
         thousands(context),
         thousands(input),
         thousands(cached),

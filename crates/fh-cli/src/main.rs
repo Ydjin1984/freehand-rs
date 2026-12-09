@@ -76,6 +76,10 @@ struct Cli {
     #[arg(long = "context-window")]
     context_window: Option<u64>,
 
+    /// Предел стоимости прогона в долларах
+    #[arg(long = "max-cost")]
+    max_cost: Option<f64>,
+
     /// Запретить исполнение команд
     #[arg(long = "no-shell")]
     no_shell: bool,
@@ -1453,6 +1457,8 @@ async fn run_task_async(cli: &Cli, lang: Lang, task: &str) -> i32 {
         context_window,
         provider: provider_name,
         out_dir,
+        pricing: resolved.pricing,
+        max_cost_usd: cli.max_cost,
         ..AgentConfig::default()
     };
 

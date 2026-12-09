@@ -1985,6 +1985,7 @@ fn start_turn(
     app.pricing = pricing;
     cfg.provider = api.clone();
     cfg.context_window = options.context_window;
+    cfg.pricing = app.pricing;
     if let Some(compaction) = fh_store::Config::load().compaction {
         let config_json = serde_json::json!({
             "provider": cfg.provider,
