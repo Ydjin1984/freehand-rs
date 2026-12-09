@@ -317,6 +317,57 @@ const INTERRUPTED_RESULT: &str = "[interrupted by the user before this finished]
 /// Сколько раз повторяется запрос после обрыва потока (оригинал: `stream_max_retries`).
 const STREAM_MAX_RETRIES: u32 = 5;
 
+/// Чем закрывается вызов, у которого нет результата (текст оригинала).
+const NO_RESULT: &str =
+    "[harness] this tool call has no result: the agent process stopped before it returned";
+
+/// Закрыть вызовы без результата, чтобы следующий запрос был валидным.
+///
+/// Порт `repair_tool_pairs`: недостающий результат ставится сразу после
+/// сообщения ассистента, объявившего вызов.
+fn repair_tool_pairs(messages: &mut Vec<Value>) -> usize {
+    let mut answered: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for message in messages.iter() {
+        if message.get("role").and_then(Value::as_str) == Some("tool") {
+            if let Some(id) = message.get("tool_call_id").and_then(Value::as_str) {
+                answered.insert(id.to_string());
+            }
+        }
+    }
+    let mut added = 0usize;
+    let mut index = 0usize;
+    while index < messages.len() {
+        let ids: Vec<String> = messages[index]
+            .get("tool_calls")
+            .and_then(Value::as_array)
+            .map(|calls| {
+                calls
+                    .iter()
+                    .filter_map(|call| call.get("id").and_then(Value::as_str).map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let missing: Vec<String> = ids
+            .into_iter()
+            .filter(|id| !answered.contains(id))
+            .collect();
+        if missing.is_empty() {
+            index += 1;
+            continue;
+        }
+        for (offset, id) in missing.iter().enumerate() {
+            messages.insert(
+                index + 1 + offset,
+                json!({ "role": "tool", "tool_call_id": id, "content": NO_RESULT }),
+            );
+            answered.insert(id.clone());
+        }
+        added += missing.len();
+        index += 1 + missing.len();
+    }
+    added
+}
+
 /// Разобрать аргументы вызова так же строго, как оригинал.
 ///
 /// Возвращает команду и действующий таймаут; текст ошибки уходит модели как
@@ -478,6 +529,18 @@ pub async fn run_task_with(
             != Some("system")
         {
             messages.insert(0, system_message);
+        }
+        // Возобновление после падения могло оставить вызовы без результата:
+        // закрываем их, иначе API отклонит весь транскрипт.
+        let repaired = repair_tool_pairs(&mut messages);
+        if repaired > 0 {
+            messages.push(json!({
+                "role": "user",
+                "content": format!(
+                    "[harness] {repaired} tool call(s) had no result because the agent process stopped \
+before they returned; each got an error result. Re-run them if still needed."
+                )
+            }));
         }
         messages.push(json!({ "role": "user", "content": user_content(task, &cfg.images) }));
         messages
@@ -1364,5 +1427,66 @@ mod tool_contract_tests {
         assert!(text.contains("chars truncated"));
         assert!(text.contains("хвост"), "хвост сохранён");
         assert!(text.len() < long.len(), "вывод сокращён");
+    }
+}
+
+#[cfg(test)]
+mod repair_tests {
+    use super::*;
+
+    fn assistant(ids: &[&str]) -> Value {
+        let calls: Vec<Value> = ids
+            .iter()
+            .map(|id| json!({ "id": id, "type": "function", "function": { "name": "shell", "arguments": "{}" } }))
+            .collect();
+        json!({ "role": "assistant", "content": "", "tool_calls": calls })
+    }
+
+    #[test]
+    fn a_missing_result_is_placed_after_its_assistant_message() {
+        let mut messages = vec![
+            json!({ "role": "user", "content": "задача" }),
+            assistant(&["c1"]),
+            json!({ "role": "user", "content": "[harness] turn 1" }),
+        ];
+        assert_eq!(repair_tool_pairs(&mut messages), 1);
+        assert_eq!(messages[1]["role"], "assistant");
+        assert_eq!(messages[2]["role"], "tool");
+        assert_eq!(messages[2]["tool_call_id"], "c1");
+        assert_eq!(messages[2]["content"], NO_RESULT);
+        assert_eq!(messages[3]["role"], "user");
+    }
+
+    #[test]
+    fn a_paired_call_is_left_alone() {
+        let mut messages = vec![
+            json!({ "role": "user", "content": "задача" }),
+            assistant(&["c1"]),
+            json!({ "role": "tool", "tool_call_id": "c1", "content": "ok" }),
+        ];
+        assert_eq!(repair_tool_pairs(&mut messages), 0);
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[2]["content"], "ok");
+    }
+
+    #[test]
+    fn every_call_of_one_message_gets_a_result_in_order() {
+        let mut messages = vec![assistant(&["c1", "c2"])];
+        assert_eq!(repair_tool_pairs(&mut messages), 2);
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[1]["tool_call_id"], "c1");
+        assert_eq!(messages[2]["tool_call_id"], "c2");
+    }
+
+    #[test]
+    fn only_the_unanswered_call_is_repaired() {
+        let mut messages = vec![
+            assistant(&["c1", "c2"]),
+            json!({ "role": "tool", "tool_call_id": "c1", "content": "ok" }),
+        ];
+        assert_eq!(repair_tool_pairs(&mut messages), 1);
+        assert_eq!(messages[1]["tool_call_id"], "c2");
+        assert_eq!(messages[1]["content"], NO_RESULT);
+        assert_eq!(messages[2]["tool_call_id"], "c1");
     }
 }
