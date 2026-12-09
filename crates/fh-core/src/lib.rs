@@ -1251,6 +1251,17 @@ async fn compact_context(
 
     let old_items = messages.len() - 1;
     let new_items = replacement.len();
+    // Архив свёрнутой истории: оригинал и после сжатия его не восстановить.
+    if let Some(dir) = &cfg.out_dir {
+        let _ = std::fs::create_dir_all(dir);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.subsec_nanos())
+            .unwrap_or(0);
+        let path = dir.join(format!("compaction-{stamp:08x}.json"));
+        let payload = json!({ "items": messages[1..].to_vec() });
+        let _ = fh_store::atomic_write(&path, payload.to_string().as_bytes());
+    }
     messages.truncate(1);
     messages.extend(replacement);
     *baseline = None;
