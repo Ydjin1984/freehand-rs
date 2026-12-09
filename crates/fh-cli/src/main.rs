@@ -613,6 +613,14 @@ fn parse_mcp_body(text: &str, id: Option<u64>) -> Result<Value, String> {
 /// Версия протокола MCP, объявляемая серверу (как в оригинале).
 const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 
+/// Идентификатор сессии, выданный сервером в ответ на `initialize`.
+static MCP_SESSION: std::sync::OnceLock<std::sync::Mutex<Option<String>>> =
+    std::sync::OnceLock::new();
+
+fn mcp_session() -> &'static std::sync::Mutex<Option<String>> {
+    MCP_SESSION.get_or_init(|| std::sync::Mutex::new(None))
+}
+
 fn mcp_send(
     server: &McpServer,
     method: &str,
@@ -639,6 +647,13 @@ fn mcp_send(
             .map_err(|err| format!("MCP header {key}: {err}"))?;
         headers.insert(name, value);
     }
+    // Сессия, выданная сервером в `initialize`: без неё HTTP-серверы,
+    // требующие сессию, отвечают 400 на каждый следующий запрос.
+    if let Some(session) = mcp_session().lock().ok().and_then(|guard| guard.clone()) {
+        if let Ok(value) = HeaderValue::from_str(&session) {
+            headers.insert(HeaderName::from_static("mcp-session-id"), value);
+        }
+    }
     let mut body = json!({
         "jsonrpc": "2.0",
         "method": method,
@@ -658,6 +673,15 @@ fn mcp_send(
         .send()
         .map_err(|err| format!("MCP {method}: {err}"))?;
     let status = response.status();
+    if let Some(session) = response
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|value| value.to_str().ok())
+    {
+        if let Ok(mut guard) = mcp_session().lock() {
+            *guard = Some(session.to_string());
+        }
+    }
     let text = response.text().map_err(|err| err.to_string())?;
     if !status.is_success() {
         return Err(format!("MCP {method}: HTTP {status}: {text}"));
