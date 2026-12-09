@@ -1375,30 +1375,6 @@ fn mcp_list(lang: Lang) -> i32 {
     0
 }
 
-#[allow(dead_code)]
-fn mcp_list_workspace(lang: Lang) -> i32 {
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let workspace = Workspace::discover(&cwd);
-    if workspace.mcp.is_empty() {
-        println!("{}", tr(lang, "mcp.empty"));
-        return 0;
-    }
-    for server in workspace.mcp {
-        let url = server.url.unwrap_or_default();
-        match server.description {
-            Some(description) if !description.is_empty() => {
-                println!(
-                    "{}  {url}
-  {description}",
-                    server.name
-                )
-            }
-            _ => println!("{}  {url}", server.name),
-        }
-    }
-    0
-}
-
 fn which(cmd: &str) -> bool {
     let finder = if cfg!(windows) { "where" } else { "which" };
     Command::new(finder)
