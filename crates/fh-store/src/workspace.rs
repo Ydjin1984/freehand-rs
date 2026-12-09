@@ -445,6 +445,22 @@ fn glob_match(pattern: &str, value: &str) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn reads_servers_from_the_home_key() {
+        let dir = temp("home-mcp");
+        let path = dir.join("config.json");
+        std::fs::write(
+            &path,
+            r#"{"mcp_servers":{"home":{"url":"http://127.0.0.1:1/mcp"}}}"#,
+        )
+        .expect("write");
+        let servers = read_mcp_entries(&path, "mcp_servers");
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0].name, "home");
+        assert_eq!(servers[0].url.as_deref(), Some("http://127.0.0.1:1/mcp"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn temp(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("fh-workspace-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
