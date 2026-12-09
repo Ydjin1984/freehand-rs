@@ -204,7 +204,14 @@ impl Workspace {
             .and_then(|file| file.default_model)
             .or_else(|| read_lenient_default(&root.join("model-config.json")));
         let settings: Settings = read_json(&root.join("settings.json")).unwrap_or_default();
-        let mcp = read_mcp(&root.join("mcp.json"));
+        let mut mcp = read_mcp(&root.join("mcp.json"));
+        // Серверы из домашнего конфига (mcp_servers), как в оригинале;
+        // проектный mcp.json важнее одноимённого домашнего.
+        for server in home_mcp() {
+            if !mcp.iter().any(|known| known.name == server.name) {
+                mcp.push(server);
+            }
+        }
         Self {
             providers: models.providers,
             default,
@@ -351,14 +358,24 @@ fn read_lenient_default(path: &Path) -> Option<DefaultModel> {
     serde_json::from_value::<DefaultModel>(default.clone()).ok()
 }
 
+/// MCP-серверы из домашнего config.json (mcp_servers).
+fn home_mcp() -> Vec<McpServer> {
+    let path = crate::home().join("config.json");
+    read_mcp_entries(&path, "mcp_servers")
+}
+
 fn read_mcp(path: &Path) -> Vec<McpServer> {
+    read_mcp_entries(path, "mcpServers")
+}
+
+fn read_mcp_entries(path: &Path, key: &str) -> Vec<McpServer> {
     let Ok(text) = std::fs::read_to_string(path) else {
         return Vec::new();
     };
     let Ok(value) = serde_json::from_str::<Value>(&text) else {
         return Vec::new();
     };
-    let Some(servers) = value.get("mcpServers").and_then(Value::as_object) else {
+    let Some(servers) = value.get(key).and_then(Value::as_object) else {
         return Vec::new();
     };
     servers
