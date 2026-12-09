@@ -6,7 +6,7 @@
 **Изученный коммит:** [`67dfee3`](https://github.com/microsoft/FreeHand/tree/67dfee3a8c7e3b4bb0359d8b9a77fc909db0c3e9) (2026-12-07)
 **Карта проекта:** [PROJECT_MAP.md](PROJECT_MAP.md)
 **Макет TUI:** [docs/tui-reference.md](docs/tui-reference.md)
-**Статус:** W0, W1 и W2 закрыты; W3 в работе (ядро TUI готово, остались визуальная сверка и часть клавиш); W4 начата (usage, шкала контекста, `/model`). CI зелёный на stable и на Rust 1.88.
+**Статус:** W0, W1 и W2 закрыты; W3 в работе (ядро TUI готово, остались визуальная сверка и часть клавиш); W4 начата (usage, шкала контекста, `/model`, сжатие контекста). CI зелёный на stable и на Rust 1.88.
 
 ---
 
@@ -464,8 +464,10 @@ W3 не закрывается, пока эти пункты и gate из `docs/
 
 Полная матрица — [docs/parity.md](docs/parity.md). База: Freehand 0.1.3, commit `67dfee3` (2026-12-07); оригинал не работает на Windows нативно, поэтому живое сравнение — через WSL.
 
-Итог: из 13 крупных групп ни одна не закрыта полностью; 10 частично, 3 не начаты. По объёму оригинал — ~19,4 тыс. строк Python + ~12,6 тыс. JavaScript и 1315 тестовых функций; порт — ~8,3 тыс. строк Rust и 103 теста.
+Итог: из 13 крупных групп ни одна не закрыта полностью; 10 частично, 3 не начаты. По объёму оригинал — ~19,4 тыс. строк Python + ~12,6 тыс. JavaScript и 1315 тестовых функций; порт — ~16,1 тыс. строк Rust и 133 теста. Построчные аудиты подсистем — `docs/audit/runtime.md`, `context.md`, `mcp.md`.
+
+Сжатие контекста (`compaction`) закрыто: модуль `crates/fh-core/src/compaction.rs` (порт `runtime/compaction.py`), триггер по порогу и при overflow в цикле, настройка `compaction` в `config.json`, события и тесты на mock-провайдере. Осталось: ограничение выхода сводки, архив в `out/`, защита `transcript_sha`, учёт usage сводки.
 
 Контекст первого сообщения закрыт частично: environment, `AGENTS.md`/`CLAUDE.md`, skills и `/trust` уже есть; MCP HTTP list/tools/call и `<mcp>`-нота уже есть (stdio нет); статусная строка `[harness]` после хода добавлена. Политика `trust: always` читает инструкции в любой папке — это осознанное решение пользователя, риск описан в docs/parity.md и docs/usage.md. `/elevate` и `"elevate": true` перезапускают `fh` через UAC; тихого повышения без службы Windows не существует.
 
-Приоритеты: P0 — Responses, cost/cached; MCP HTTP, изображения и retry/backoff уже есть (1–3 дня); P1 — остальные клавиши и команды TUI, fork/export/stats (5–7); P2 — MCP, ACP, skills, hooks, trust (8–12); P3 — web, workbench, desktop (30–45).
+Приоритеты: P0 — точный `tool_specs` (обязательный `description`, `additionalProperties`), формат результата инструмента (`$ cmd` + слитый вывод + `[exit …]`), статусы `stopped_*`/`context_full` вместо `Err`, cost в статусной строке; P1 — контекст первого сообщения (`os` с версией, локальная дата, `<mcp_servers>`, маркер усечения, доверие по папке, skills: дедупликация и `disable-model-invocation`), пустой ответ как сбой, правка транскрипта; P2 — MCP (`mcp add/remove`, `--persistent`, сессия и версия протокола), hooks, ACP; P3 — web, workbench, desktop (30–45 дней).

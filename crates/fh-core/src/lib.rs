@@ -3,10 +3,16 @@
 //! W1: один инструмент `shell`, один провайдер (`openai-chat`), запись
 //! транскрипта в файл прогона. Сессии и undo — W2.
 
+mod compaction;
 mod context;
 mod events;
 mod message;
 
+pub use compaction::{
+    settings as compaction_settings, threshold as compaction_threshold,
+    validate as compaction_validate, Checkpoint as CompactionCheckpoint,
+    Settings as CompactionSettings,
+};
 pub use context::{context_block, skill_list};
 pub use message::{ContentPart, Message, Role, SessionMeta, ToolCall};
 
@@ -99,6 +105,12 @@ pub struct AgentConfig {
     pub status_line: bool,
     /// Изображения к новой задаче.
     pub images: Vec<ImageInput>,
+    /// Настройки сжатия контекста.
+    pub compaction: CompactionSettings,
+    /// Окно контекста модели, если известно.
+    pub context_window: Option<u64>,
+    /// Имя провайдера: входит в отпечаток запроса и выбор переопределений.
+    pub provider: String,
 }
 
 impl Default for AgentConfig {
@@ -114,6 +126,9 @@ impl Default for AgentConfig {
             context: String::new(),
             status_line: true,
             images: Vec::new(),
+            compaction: CompactionSettings::default(),
+            context_window: None,
+            provider: "openai-chat".to_string(),
         }
     }
 }
@@ -249,6 +264,11 @@ pub async fn run_task_with(
         .as_ref()
         .map(|dir| fh_store::Snapshots::new(dir, &cfg.workdir));
     let system_message = json!({ "role": "system", "content": cfg.system_prompt.replace("{transcript_path}", &cfg.transcript_path.display().to_string()).replace("{image_part}", "(image)") });
+    let system_text = system_message
+        .get("content")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
     // Возобновление: история сессии плюс новая задача; системный промпт уже в ней.
     let mut messages = if cfg.initial_messages.is_empty() {
         let first = format!("{}{}", cfg.context, task);
@@ -278,8 +298,16 @@ pub async fn run_task_with(
     let mut output_tokens = 0u64;
     let mut cached_tokens = 0u64;
     let mut last_context = 0u64;
+    let request_key = compaction::request_fingerprint(
+        client.model(),
+        &cfg.provider,
+        &system_text,
+        std::slice::from_ref(&tool),
+    );
+    let mut compaction_baseline: Option<CompactionCheckpoint> = None;
+    let mut overflow_compacted = false;
 
-    for turn in 1..=cfg.max_turns {
+    'turns: for turn in 1..=cfg.max_turns {
         model_calls = model_calls.saturating_add(1);
         let checkpoint = snapshots.as_ref().and_then(|snaps| {
             snaps
@@ -301,9 +329,53 @@ pub async fn run_task_with(
             return Err(AgentError::Stream("отменено".into()));
         }
 
-        let mut rx = client
-            .stream(&messages, std::slice::from_ref(&tool))
-            .await?;
+        if !overflow_compacted {
+            compact_context(
+                client,
+                cfg,
+                &mut messages,
+                &tool,
+                false,
+                &mut compaction_baseline,
+                &request_key,
+                on_event,
+                &mut seq,
+            )
+            .await;
+        }
+
+        let mut rx = match client.stream(&messages, std::slice::from_ref(&tool)).await {
+            Ok(rx) => rx,
+            Err(err) => {
+                if !overflow_compacted
+                    && recall_after_overflow(
+                        client,
+                        cfg,
+                        &mut messages,
+                        &tool,
+                        &err,
+                        &mut compaction_baseline,
+                        &request_key,
+                        on_event,
+                        &mut seq,
+                    )
+                    .await
+                {
+                    overflow_compacted = true;
+                    finish_snapshot(snapshots.as_ref(), checkpoint.as_ref());
+                    continue 'turns;
+                }
+                emit(
+                    on_event,
+                    &mut seq,
+                    Event::Error {
+                        message: err.to_string(),
+                    },
+                );
+                finish_snapshot(snapshots.as_ref(), checkpoint.as_ref());
+                return Err(AgentError::Provider(err));
+            }
+        };
 
         let mut text = String::new();
         let mut calls: BTreeMap<usize, PendingCall> = BTreeMap::new();
@@ -353,6 +425,24 @@ pub async fn run_task_with(
                     }
                 }
                 Err(err) => {
+                    if !overflow_compacted
+                        && recall_after_overflow(
+                            client,
+                            cfg,
+                            &mut messages,
+                            &tool,
+                            &err,
+                            &mut compaction_baseline,
+                            &request_key,
+                            on_event,
+                            &mut seq,
+                        )
+                        .await
+                    {
+                        overflow_compacted = true;
+                        finish_snapshot(snapshots.as_ref(), checkpoint.as_ref());
+                        continue 'turns;
+                    }
                     emit(
                         on_event,
                         &mut seq,
@@ -364,6 +454,16 @@ pub async fn run_task_with(
                     return Err(AgentError::Provider(err));
                 }
             }
+        }
+
+        // Отметка о фактическом расходе: следующий расчёт контекста не
+        // переоценивает всю историю заново.
+        if cfg.compaction.enabled && last_context > 0 {
+            compaction_baseline = Some(compaction::checkpoint(
+                &messages[1..],
+                &request_key,
+                last_context,
+            ));
         }
 
         // Модель закончила без инструментов — это финальный ответ.
@@ -569,6 +669,201 @@ pub async fn run_task_with(
     Err(AgentError::Stream("max_turns".into()))
 }
 
+/// Сжать контекст, если включено и есть что сворачивать.
+///
+/// Возвращает `true`, если транскрипт заменён сводкой. Ошибки не поднимаются:
+/// исходная история остаётся главной, а событие `compaction_failed` объясняет
+/// отказ (как в оригинале).
+#[allow(clippy::too_many_arguments)]
+async fn compact_context(
+    client: &ChatClient,
+    cfg: &AgentConfig,
+    messages: &mut Vec<Value>,
+    tool: &Value,
+    force: bool,
+    baseline: &mut Option<CompactionCheckpoint>,
+    request_key: &str,
+    on_event: &mut (dyn FnMut(&SeqEvent) + Send),
+    seq: &mut u64,
+) -> bool {
+    if !cfg.compaction.enabled {
+        return false;
+    }
+    let Some(system) = messages.first() else {
+        return false;
+    };
+    if system.get("role").and_then(Value::as_str) != Some("system") {
+        return false;
+    }
+    let system_text = system
+        .get("content")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let tools = vec![tool.clone()];
+    let config = json!({ "context_window": cfg.context_window });
+    let before = compaction::context_tokens(
+        &system_text,
+        &tools,
+        &messages[1..],
+        baseline.as_ref(),
+        request_key,
+    );
+    let limit = compaction::threshold(&config, &cfg.compaction);
+    let reason = if force { "overflow" } else { "threshold" };
+    if !force && limit.is_none_or(|limit| before <= limit) {
+        return false;
+    }
+    let Some(prepared) = compaction::prepare(&messages[1..], cfg.compaction.keep_recent_tokens)
+    else {
+        return false;
+    };
+
+    emit(
+        on_event,
+        seq,
+        Event::CompactionStarted {
+            tokens_before: before,
+            reason: reason.to_string(),
+        },
+    );
+
+    let mut tasks: Vec<(Vec<Value>, String, bool)> =
+        vec![(prepared.history.clone(), prepared.previous.clone(), false)];
+    if !prepared.prefix.is_empty() {
+        tasks.push((prepared.prefix.clone(), String::new(), true));
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for (items, previous, split) in tasks {
+        if items.is_empty() && previous.is_empty() {
+            continue;
+        }
+        let content = compaction::prompt(&items, &previous, split);
+        let request = vec![
+            json!({ "role": "system", "content": compaction::SYSTEM }),
+            json!({ "role": "user", "content": content }),
+        ];
+        let mut rx = match client.stream(&request, &[]).await {
+            Ok(rx) => rx,
+            Err(err) => {
+                emit(
+                    on_event,
+                    seq,
+                    Event::CompactionFailed {
+                        error: err.to_string(),
+                    },
+                );
+                return false;
+            }
+        };
+        let mut text = String::new();
+        let mut used_tools = false;
+        while let Some(item) = rx.recv().await {
+            match item {
+                Ok(Delta::Text(delta)) => text.push_str(&delta),
+                Ok(Delta::ToolCall { .. }) => used_tools = true,
+                Ok(_) => {}
+                Err(err) => {
+                    emit(
+                        on_event,
+                        seq,
+                        Event::CompactionFailed {
+                            error: err.to_string(),
+                        },
+                    );
+                    return false;
+                }
+            }
+        }
+        let reply = text.trim();
+        if used_tools || reply.is_empty() {
+            emit(
+                on_event,
+                seq,
+                Event::CompactionFailed {
+                    error: "the summary was empty, incomplete, refused, or contained tool calls"
+                        .to_string(),
+                },
+            );
+            return false;
+        }
+        parts.push(if split {
+            format!("## Current Task (Early Messages)\n{reply}")
+        } else {
+            reply.to_string()
+        });
+    }
+
+    let summary = parts.join("\n\n");
+    let mut replacement = vec![json!({
+        "role": "user",
+        "content": format!("{}{}{}", compaction::PREFIX, summary, compaction::SUFFIX),
+    })];
+    replacement.extend(prepared.kept.iter().cloned());
+    if summary.is_empty()
+        || compaction::estimate(&Value::Array(replacement.clone()))
+            >= compaction::estimate(&Value::Array(messages[1..].to_vec()))
+    {
+        emit(
+            on_event,
+            seq,
+            Event::CompactionFailed {
+                error: "the summary would not reduce the context".to_string(),
+            },
+        );
+        return false;
+    }
+
+    let old_items = messages.len() - 1;
+    let new_items = replacement.len();
+    messages.truncate(1);
+    messages.extend(replacement);
+    *baseline = None;
+    let after = compaction::context_tokens(&system_text, &tools, &messages[1..], None, request_key);
+    emit(
+        on_event,
+        seq,
+        Event::Compaction {
+            tokens_before: before,
+            estimated_tokens_after: after,
+            old_items,
+            new_items,
+            reason: reason.to_string(),
+        },
+    );
+    true
+}
+
+/// Принудительное сжатие после ответа «контекст не помещается».
+#[allow(clippy::too_many_arguments)]
+async fn recall_after_overflow(
+    client: &ChatClient,
+    cfg: &AgentConfig,
+    messages: &mut Vec<Value>,
+    tool: &Value,
+    error: &ProviderError,
+    baseline: &mut Option<CompactionCheckpoint>,
+    request_key: &str,
+    on_event: &mut (dyn FnMut(&SeqEvent) + Send),
+    seq: &mut u64,
+) -> bool {
+    if !compaction::overflow(error) {
+        return false;
+    }
+    compact_context(
+        client,
+        cfg,
+        messages,
+        tool,
+        true,
+        baseline,
+        request_key,
+        on_event,
+        seq,
+    )
+    .await
+}
+
 fn user_content(text: &str, images: &[ImageInput]) -> Value {
     if images.is_empty() {
         return json!(text);
@@ -600,20 +895,38 @@ fn append_status(
         return;
     }
     let seconds = started.elapsed().as_secs_f64();
-    let elapsed = if seconds < 60.0 {
-        format!("{seconds:.1} s")
-    } else {
-        format!("{:.1} min", seconds / 60.0)
-    };
-    let cached = if cached > 0 {
-        format!(" | cached {cached}")
-    } else {
-        String::new()
+    let window = match cfg.context_window {
+        Some(window) => format!(" / {}", thousands(window)),
+        None => String::new(),
     };
     let note = format!(
-        "[harness] turn {turn} | context {context} tokens | total in {input} out {output}{cached} | {elapsed} elapsed"
+        "[harness] turn {turn} | context {}{window} tokens | total in {} (cached {}) out {} | {:.1} min elapsed",
+        thousands(context),
+        thousands(input),
+        thousands(cached),
+        thousands(output),
+        seconds / 60.0
     );
     messages.push(json!({ "role": "user", "content": note }));
+}
+
+/// Число с разделителями тысяч, как в статусной строке оригинала.
+fn thousands(number: u64) -> String {
+    let digits = number.to_string();
+    let mut out = String::new();
+    for (index, ch) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Начало свёрнутой истории в первом сообщении сессии.
+#[must_use]
+pub fn compaction_prefix() -> &'static str {
+    compaction::PREFIX
 }
 
 /// Строка режима оболочки для CLI.

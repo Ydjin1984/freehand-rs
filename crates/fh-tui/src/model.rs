@@ -254,6 +254,8 @@ pub struct CachedBranch {
     pub revision: u64,
     /// Строки ветки без разделителя.
     pub lines: Vec<Line<'static>>,
+    /// Идентификатор вызова для каждой строки (для клика).
+    pub tools: Vec<Option<String>>,
 }
 
 /// Поиск по истории ввода (Ctrl-R).
@@ -303,6 +305,22 @@ pub struct ModelMenu {
 impl ModelMenu {
     /// Новое меню.
     pub fn new(items: Vec<String>) -> Self {
+        Self { items, index: 0 }
+    }
+}
+
+/// Меню уровней мышления, открывается после выбора модели.
+#[derive(Debug)]
+pub struct EffortMenu {
+    /// Пункты: подпись и значение (`None` — уровень по умолчанию).
+    pub items: Vec<(String, Option<String>)>,
+    /// Выбранный пункт.
+    pub index: usize,
+}
+
+impl EffortMenu {
+    /// Меню из готовых подписей и значений.
+    pub fn new(items: Vec<(String, Option<String>)>) -> Self {
         Self { items, index: 0 }
     }
 }
@@ -419,6 +437,8 @@ pub struct App {
     pub file_menu: Option<FileMenu>,
     /// Меню моделей по Alt-P.
     pub model_menu: Option<ModelMenu>,
+    /// Меню уровней мышления после выбора модели.
+    pub effort_menu: Option<EffortMenu>,
     /// Доступные модели.
     pub models: Vec<String>,
     /// Последний Ctrl-X.
@@ -427,6 +447,8 @@ pub struct App {
     pub last_esc: Option<Instant>,
     /// Видимые строки ленты (для кликов по файлам).
     pub last_visible: Vec<String>,
+    /// Вызов инструмента для каждой видимой строки (для кликов по командам).
+    pub feed_tools: Vec<Option<String>>,
     /// Верх ленты на экране.
     pub feed_y: u16,
     /// Имена MCP-серверов.
@@ -508,10 +530,12 @@ impl App {
             menu: None,
             file_menu: None,
             model_menu: None,
+            effort_menu: None,
             models: Vec::new(),
             last_ctrl_x: None,
             last_esc: None,
             last_visible: Vec::new(),
+            feed_tools: Vec::new(),
             feed_y: 0,
             mcp: Vec::new(),
             skills: Vec::new(),
@@ -680,6 +704,23 @@ impl App {
                 }
                 self.running = false;
             }
+            Event::CompactionStarted { .. } => {
+                self.note = Some(tr(self.lang, "compact.start").to_string());
+            }
+            Event::Compaction {
+                tokens_before,
+                estimated_tokens_after,
+                ..
+            } => {
+                self.note = Some(
+                    tr(self.lang, "compact.done")
+                        .replace("{from}", &group_digits(*tokens_before))
+                        .replace("{to}", &group_digits(*estimated_tokens_after)),
+                );
+            }
+            Event::CompactionFailed { error } => {
+                self.note = Some(tr(self.lang, "compact.failed").replace("{error}", error));
+            }
         }
     }
 
@@ -733,6 +774,26 @@ impl App {
                 if let Entry::Tool(tool) = entry {
                     if tool.call_id == call_id {
                         tool.done = Some(done.clone());
+                        found = true;
+                        break;
+                    }
+                }
+            }
+            if found {
+                branch.revision = branch.revision.wrapping_add(1);
+                return;
+            }
+        }
+    }
+
+    /// Раскрыть или свернуть вызов по идентификатору (клик по строке).
+    pub fn toggle_expand_call(&mut self, call_id: &str) {
+        for branch in self.branches.iter_mut().rev() {
+            let mut found = false;
+            for entry in branch.entries.iter_mut().rev() {
+                if let Entry::Tool(tool) = entry {
+                    if tool.call_id == call_id {
+                        tool.expanded = !tool.expanded;
                         found = true;
                         break;
                     }
@@ -1173,6 +1234,41 @@ pub fn percent_text(percent: Option<u8>, theme: Theme) -> String {
     }
 }
 
+/// Группы по три разряда через пробел: 262144 → «262 144».
+pub fn group_digits(value: u64) -> String {
+    let text = value.to_string();
+    let len = text.len();
+    let mut out = String::with_capacity(len + len / 3);
+    for (index, ch) in text.chars().enumerate() {
+        if index > 0 && (len - index).is_multiple_of(3) {
+            out.push(' ');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Числа контекста для шкалы: «использовано / доступно».
+pub fn context_counts(used: Option<u64>, window: Option<u64>) -> Option<String> {
+    let window = window?;
+    let used = used.unwrap_or(0).min(window);
+    Some(format!("{} / {}", group_digits(used), group_digits(window)))
+}
+
+/// Наложить подпись по центру шкалы: (слева, подпись, справа).
+/// `None`, если подпись шире шкалы.
+pub fn overlay_bar(bar: &str, label: &str) -> Option<(String, String, String)> {
+    let cells = bar.chars().count();
+    let label_cells = label.chars().count();
+    if label_cells > cells {
+        return None;
+    }
+    let start = (cells - label_cells) / 2;
+    let left: String = bar.chars().take(start).collect();
+    let right: String = bar.chars().skip(start + label_cells).collect();
+    Some((left, label.to_string(), right))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1225,6 +1321,47 @@ mod tests {
                 }
             ),
             "-"
+        );
+    }
+
+    #[test]
+    fn digits_are_grouped_in_threes() {
+        assert_eq!(group_digits(0), "0");
+        assert_eq!(group_digits(999), "999");
+        assert_eq!(group_digits(1000), "1 000");
+        assert_eq!(group_digits(12345), "12 345");
+        assert_eq!(group_digits(262144), "262 144");
+        assert_eq!(group_digits(1000000), "1 000 000");
+    }
+
+    #[test]
+    fn context_counts_show_used_and_available() {
+        assert_eq!(
+            context_counts(Some(12_345), Some(262_144)).as_deref(),
+            Some("12 345 / 262 144")
+        );
+        assert_eq!(
+            context_counts(None, Some(1000)).as_deref(),
+            Some("0 / 1 000")
+        );
+        assert_eq!(
+            context_counts(Some(500), Some(1000)).as_deref(),
+            Some("500 / 1 000")
+        );
+        assert_eq!(context_counts(Some(7), None), None);
+    }
+
+    #[test]
+    fn overlay_centers_label_inside_bar() {
+        let (left, middle, right) = overlay_bar("##########", "ab").expect("в шкале есть место");
+        assert_eq!(left, "####");
+        assert_eq!(middle, "ab");
+        assert_eq!(right, "####");
+        assert!(overlay_bar("##", "abc").is_none());
+        let (left, middle, right) = overlay_bar("####", "ab").expect("ровное деление");
+        assert_eq!(
+            (left.as_str(), middle.as_str(), right.as_str()),
+            ("#", "ab", "#")
         );
     }
 
@@ -1354,10 +1491,12 @@ mod tests {
         app.feed_cache.push(CachedBranch {
             revision: 0,
             lines: vec![Line::from("первый shell"), Line::from("второй")],
+            tools: Vec::new(),
         });
         app.feed_cache.push(CachedBranch {
             revision: 1,
             lines: vec![Line::from("третий shell")],
+            tools: Vec::new(),
         });
         app.find_open();
         app.find_push('s');

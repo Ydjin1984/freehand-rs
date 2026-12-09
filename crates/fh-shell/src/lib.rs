@@ -597,13 +597,22 @@ mod tests {
         );
 
         let mut c = cfg();
-        c.timeout = Duration::from_millis(1500);
+        // Запас на запуск pwsh под параллельной нагрузкой: сам сценарий
+        // записывает pid сразу, а спит 30 секунд.
+        c.timeout = Duration::from_secs(6);
         c.cwd = dir.clone();
         let r = run(&script, &c, CancellationToken::new()).await;
         assert_eq!(r.outcome, Outcome::TimedOut);
 
-        tokio::time::sleep(Duration::from_millis(700)).await;
-        let pid_text = std::fs::read_to_string(&pid_file).unwrap_or_default();
+        // Файл мог появиться чуть позже: ждём его, а не фиксированную паузу.
+        let mut pid_text = String::new();
+        for _ in 0..50 {
+            pid_text = std::fs::read_to_string(&pid_file).unwrap_or_default();
+            if pid_text.trim().parse::<u32>().is_ok_and(|pid| pid > 0) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
         let pid: u32 = pid_text.trim().parse().unwrap_or(0);
         assert!(pid > 0, "pid внука не записан: {pid_text:?}");
         assert!(!process_alive(pid), "внук {pid} жив после таймаута");

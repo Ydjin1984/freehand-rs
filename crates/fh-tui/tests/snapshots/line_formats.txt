@@ -5,7 +5,7 @@ FreeHand  D:\work  ·  pwsh
 ├─ ! shell  dir  ·  отменено
 ├─ ! shell  no-such-program  ·  не запущено (job_assign_failed)
 ├─ ! shell  del x  ·  отклонено (dry_run)
-├─ + shell  Get-Content big.log  ·  0.1 с  ·  вывод: 5 строк  ·  усечено
+├─ + shell  Get-Content big.log  ·  ok  ·  0.1 с  ·  вывод: 5 строк  ·  усечено
 └─ FreeHand: готово
 
 

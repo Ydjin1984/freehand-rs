@@ -1,7 +1,7 @@
 FreeHand  D:\FreeHand_Rust  ·  pwsh
 You: create note.txt and show its contents
 ├─ FreeHand: Let me look at the folder first.
-├─ + shell  Get-ChildItem  ·  0.2 s  ·  output: 4 lines
+├─ + shell  Get-ChildItem  ·  ok  ·  0.2 s  ·  output: 4 lines
 └─ FreeHand: The file is created.
 
 You: check the INPA process
@@ -21,4 +21,4 @@ You: check the INPA process
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 > Type a message…
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-Kibborg_Flash_v5.7  Context █████████████████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 33%
+Kibborg_Flash_v5.7  Context █████████████████████████████░░░░ 330 000 / 1 000 000 ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 33%

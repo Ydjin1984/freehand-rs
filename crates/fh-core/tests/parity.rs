@@ -124,6 +124,9 @@ async fn chronology_and_transcript_are_deterministic() {
             Event::TurnFinished { .. } => "turn_finished",
             Event::Result { .. } => "result",
             Event::Error { .. } => "error",
+            Event::CompactionStarted { .. } => "compaction_started",
+            Event::Compaction { .. } => "compaction",
+            Event::CompactionFailed { .. } => "compaction_failed",
         })
         .collect();
 

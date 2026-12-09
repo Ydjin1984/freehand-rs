@@ -1213,8 +1213,16 @@ fn run_tui(cli: &Cli, lang: Lang) -> i32 {
         .clone()
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     let workspace = Workspace::discover(&cwd);
+    // Последняя выбранная модель из config.json; флаг --model важнее.
+    let saved_model = fh_store::Config::load().model.filter(|name| {
+        workspace
+            .enabled()
+            .iter()
+            .any(|(_, _, model)| &model.id == name)
+    });
+    let model_arg = cli.model.clone().or(saved_model);
     let Some(resolved) = workspace.resolve(
-        cli.model.as_deref(),
+        model_arg.as_deref(),
         cli.api_base.as_deref(),
         cli.api_key_env.as_deref(),
     ) else {
@@ -1333,6 +1341,7 @@ async fn run_task_async(cli: &Cli, lang: Lang, task: &str) -> i32 {
     let model = resolved.model;
     let api_key = resolved.api_key;
     let api = resolved.api;
+    let provider_name = api.clone();
 
     let store = Store::new();
     let mut opened: Option<fh_store::Session> = None;
@@ -1419,6 +1428,18 @@ async fn run_task_async(cli: &Cli, lang: Lang, task: &str) -> i32 {
             return 2;
         }
     };
+    if let Err(err) = fh_core::compaction_validate(config.compaction.as_ref()) {
+        eprintln!("Настройка compaction в config.json неверна: {err}");
+        return 2;
+    }
+    let context_window = cli.context_window.or(resolved.context_window);
+    let compaction_config = serde_json::json!({
+        "provider": provider_name,
+        "model": client.model(),
+        "context_window": context_window,
+        "compaction": config.compaction,
+    });
+    let compaction = fh_core::compaction_settings(&compaction_config);
     let cfg = AgentConfig {
         max_turns: cli.max_turns,
         transcript_path,
@@ -1427,6 +1448,9 @@ async fn run_task_async(cli: &Cli, lang: Lang, task: &str) -> i32 {
         session_dir,
         context,
         images,
+        compaction,
+        context_window,
+        provider: provider_name,
         ..AgentConfig::default()
     };
 
@@ -1482,6 +1506,27 @@ async fn run_task_async(cli: &Cli, lang: Lang, task: &str) -> i32 {
             fh_core::Event::Error { message } => {
                 let _ = lang_for_event;
                 eprintln!("Ошибка: {message}");
+            }
+            fh_core::Event::CompactionStarted { .. } => {
+                eprintln!("{}", fh_i18n::tr(lang_for_event, "compact.start"));
+            }
+            fh_core::Event::Compaction {
+                tokens_before,
+                estimated_tokens_after,
+                ..
+            } => {
+                eprintln!(
+                    "{}",
+                    fh_i18n::tr(lang_for_event, "compact.done")
+                        .replace("{from}", &fh_tui::group_digits(*tokens_before))
+                        .replace("{to}", &fh_tui::group_digits(*estimated_tokens_after))
+                );
+            }
+            fh_core::Event::CompactionFailed { error } => {
+                eprintln!(
+                    "{}",
+                    fh_i18n::tr(lang_for_event, "compact.failed").replace("{error}", error)
+                );
             }
             _ => {}
         }

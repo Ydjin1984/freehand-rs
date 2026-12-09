@@ -379,6 +379,11 @@ pub const CATALOG: &[Entry] = &[
         en: "truncated",
     },
     Entry {
+        key: "tui.ok",
+        ru: "ok",
+        en: "ok",
+    },
+    Entry {
         key: "tui.busy",
         ru: "Ход уже идёт: дождитесь ответа или нажмите Esc",
         en: "A turn is running: wait for it or press Esc",
@@ -419,6 +424,21 @@ pub const CATALOG: &[Entry] = &[
         en: "Model",
     },
     Entry {
+        key: "tui.effort.title",
+        ru: "Мышление",
+        en: "Reasoning",
+    },
+    Entry {
+        key: "tui.effort.default",
+        ru: "по умолчанию",
+        en: "default",
+    },
+    Entry {
+        key: "tui.effort.set",
+        ru: "Мышление",
+        en: "Reasoning",
+    },
+    Entry {
         key: "tui.trust",
         ru: "Доверие",
         en: "Trust",
@@ -452,6 +472,11 @@ pub const CATALOG: &[Entry] = &[
         key: "tui.image.failed",
         ru: "Не удалось вставить изображение",
         en: "Could not paste the image",
+    },
+    Entry {
+        key: "tui.drop.files",
+        ru: "Файлов в контексте",
+        en: "Files in context",
     },
     Entry {
         key: "tui.models.title",
@@ -572,6 +597,21 @@ pub const CATALOG: &[Entry] = &[
         key: "tui.find.none",
         ru: "нет совпадений",
         en: "no matches",
+    },
+    Entry {
+        key: "compact.start",
+        ru: "сжимаю контекст",
+        en: "compacting context",
+    },
+    Entry {
+        key: "compact.done",
+        ru: "Контекст сжат: {from} → {to} токенов",
+        en: "Context compacted: {from} → {to} tokens",
+    },
+    Entry {
+        key: "compact.failed",
+        ru: "Сжатие контекста пропущено: {error}",
+        en: "Context compaction skipped: {error}",
     },
     Entry {
         key: "error.unknown_key",

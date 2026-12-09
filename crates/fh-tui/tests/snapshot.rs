@@ -178,6 +178,74 @@ fn width_160_ru() {
 }
 
 #[test]
+fn expanded_call_shows_full_command() {
+    let mut app = App::new(Lang::Ru, "m", "D:\\work");
+    app.begin("покажи каталог");
+    app.on_event(&Event::TurnStarted { turn_id: 1 });
+    app.on_event(&Event::ToolStarted {
+        turn_id: 1,
+        call_id: "call_1".to_string(),
+        name: "shell".to_string(),
+        command: "Get-ChildItem \"C:\\Users\\User\\Desktop\\MEVD17x\" -Recurse | Select-Object FullName, Length | Sort-Object Length -Descending".to_string(),
+    });
+    app.on_output("call_1", "a\nb\n", "");
+    app.on_event(&Event::ToolFinished {
+        turn_id: 1,
+        call_id: "call_1".to_string(),
+        outcome: "exited".to_string(),
+        reason: None,
+        exit_code: Some(0),
+        duration_ms: 120,
+        stdout_bytes: 4,
+        stderr_bytes: 0,
+        truncated: false,
+        stderr_preview: String::new(),
+    });
+    let folded = render_text(&mut app, 100, 24, Theme::default());
+    app.toggle_expand();
+    let expanded = render_text(&mut app, 100, 24, Theme::default());
+    assert!(
+        !folded.contains("-Descending"),
+        "свёрнутая команда должна быть обрезана"
+    );
+    assert!(
+        expanded.contains("-Descending"),
+        "раскрытая команда должна быть видна целиком"
+    );
+    assert!(
+        expanded.matches('│').count() > folded.matches('│').count(),
+        "раскрытие добавляет строки вывода"
+    );
+    check("expanded_call", &expanded);
+}
+
+#[test]
+fn markdown_table_and_diagram() {
+    let text = r#"| Файл | Размер | Что это |
+|:-----|-------:|:--------|
+| `Smart Money.pine` | 45 КБ | Индикатор по SMC |
+| `PineScript6.mdc` | 21 КБ | Гайд |
+
+```text
+┌──────────────┬────────┐
+│ Команда      │ Статус │
+└──────────────┴────────┘
+```"#;
+    let mut app = App::new(Lang::Ru, "m", "D:\\work");
+    app.begin("покажи таблицу");
+    app.on_event(&Event::TurnStarted { turn_id: 1 });
+    app.on_event(&Event::Text {
+        turn_id: 1,
+        delta: text.to_string(),
+    });
+    app.finish(Ok(String::new()));
+    check(
+        "markdown_table",
+        &render_text(&mut app, 100, 24, Theme::default()),
+    );
+}
+
+#[test]
 fn layout_120_en() {
     let mut app = sample(Lang::En);
     check(

@@ -12,21 +12,21 @@
 **Макет TUI:** [docs/tui-reference.md](docs/tui-reference.md) — единственный эталон интерфейса терминала (W3).
 **Правила для агентов:** [AGENTS.md](AGENTS.md).
 
-## Статус 1.0.0
+## Статус 1.1.0
 
-Первый публичный релиз: Windows-порт Freehand 0.1.3 без Python, WSL и Git Bash.
+Windows-порт Freehand 0.1.3 без Python, WSL и Git Bash. В 1.1.0 — выбор модели с уровнем мышления, числа контекста в шкале, приём перетащенных файлов, статус вызова с раскрытием по клику, рендер Markdown-таблиц и сохранение последнего состояния TUI.
 
 | Область | Что есть |
 |---|---|
 | Ядро | агентный цикл, транскрипт, сессии, SSE, tool calls, Job Objects |
 | Провайдеры | OpenAI Chat, Anthropic Messages, OpenAI Responses HTTP |
-| TUI | Markdown, меню, мышь, клики по файлам, Vim, 25 команд оригинала |
+| TUI | Markdown с таблицами, меню модели и уровня мышления, мышь, клики по файлам и вызовам, Vim, 25 команд оригинала |
 | CLI | 15 верхних подкоманд, MCP HTTP/stdio, auth.json, update, trace, gc |
-| Метр | usage, cached, cost по `pricing` |
+| Метр | usage, cached, cost по `pricing`, шкала контекста с числами |
 
 Паритет: 10 групп частично, 3 не начаты (ACP, web/desktop/workbench, export/stats/gc/trace частично). Подробности — [docs/parity.md](docs/parity.md). Известные ограничения — [CHANGELOG.md](CHANGELOG.md).
 
-Релизный ZIP: `dist/fh-1.0.0-x86_64-pc-windows-msvc.zip` (`scripts/package.ps1`).
+Релизный ZIP: `dist/fh-1.1.0-x86_64-pc-windows-msvc.zip` (`scripts/package.ps1`).
 
 ```mermaid
 flowchart LR

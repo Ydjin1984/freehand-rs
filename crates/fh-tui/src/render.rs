@@ -14,8 +14,8 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use fh_i18n::{plural_ru, tr, Lang};
 
 use crate::model::{
-    context_bar, duration_text, output_text, percent_text, App, Branch, CachedBranch, Entry, Theme,
-    ToolView,
+    context_bar, context_counts, duration_text, output_text, overlay_bar, percent_text, App,
+    Branch, CachedBranch, Entry, Theme, ToolView,
 };
 
 /// Отрисовать кадр.
@@ -143,6 +143,35 @@ pub fn render_at(frame: &mut Frame, app: &mut App, theme: Theme, now: Instant) {
             tr(app.lang, "tui.models.title"),
             model_menu.index + 1,
             model_menu.items.len()
+        );
+        let block = Block::default().borders(Borders::ALL).title(title);
+        frame.render_widget(Paragraph::new(lines).block(block), popup);
+    }
+
+    if let Some(effort_menu) = &app.effort_menu {
+        let height = (effort_menu.items.len() as u16 + 2).min(16);
+        let popup = centered_rect(40, 0, area);
+        let popup = Rect {
+            x: popup.x,
+            y: area.height.saturating_sub(height + 4),
+            width: popup.width,
+            height,
+        };
+        frame.render_widget(Clear, popup);
+        let mut lines = Vec::new();
+        for (index, (label, _)) in effort_menu.items.iter().take(14).enumerate() {
+            let style = if index == effort_menu.index {
+                extra(theme, Color::Yellow).add_modifier(Modifier::BOLD)
+            } else {
+                Style::new()
+            };
+            lines.push(Line::from(Span::styled(label.clone(), style)));
+        }
+        let title = format!(
+            "{}  {}/{}",
+            tr(app.lang, "tui.effort.title"),
+            effort_menu.index + 1,
+            effort_menu.items.len()
         );
         let block = Block::default().borders(Borders::ALL).title(title);
         frame.render_widget(Paragraph::new(lines).block(block), popup);
@@ -311,6 +340,10 @@ fn status_line(app: &App, theme: Theme, width: usize, now: Instant) -> Line<'sta
         .saturating_sub(2)
         .max(3);
     let bar = context_bar(percent, cells, theme);
+    let counts = context_counts(app.context_used, app.context_window);
+    let overlay = counts
+        .as_deref()
+        .and_then(|label| overlay_bar(&bar, &format!(" {label} ")));
     let mut percent_style = dim(theme);
     if percent == Some(100) {
         percent_style = extra(theme, Color::Yellow).add_modifier(Modifier::BOLD);
@@ -374,10 +407,17 @@ fn status_line(app: &App, theme: Theme, width: usize, now: Instant) -> Line<'sta
         Span::styled(mode, extra(theme, Color::Yellow)),
         Span::styled(label, dim(theme)),
         Span::raw(" "),
-        Span::styled(bar, bar_style),
-        Span::raw(" "),
-        Span::styled(percent_text, percent_style),
     ]);
+    match overlay {
+        Some((left, middle, right)) => {
+            spans.push(Span::styled(left, bar_style));
+            spans.push(Span::styled(middle, bold(theme)));
+            spans.push(Span::styled(right, bar_style));
+        }
+        None => spans.push(Span::styled(bar, bar_style)),
+    }
+    spans.push(Span::raw(" "));
+    spans.push(Span::styled(percent_text, percent_style));
     Line::from(spans)
 }
 
@@ -387,12 +427,15 @@ fn branch_lines(
     width: usize,
     branch: &Branch,
     now: Instant,
-) -> Vec<Line<'static>> {
+) -> (Vec<Line<'static>>, Vec<Option<String>>) {
     let mut out = Vec::new();
+    let mut tools: Vec<Option<String>> = Vec::new();
     push_prompt(&mut out, app, theme, width, branch);
+    tools.resize(out.len(), None);
     let last = branch.entries.len().saturating_sub(1);
     for (entry_index, entry) in branch.entries.iter().enumerate() {
         let close = branch.done && entry_index == last;
+        let start = out.len();
         match entry {
             Entry::Assistant { text, .. } => {
                 push_assistant(&mut out, app, theme, width, text, close);
@@ -404,8 +447,16 @@ fn branch_lines(
                 push_error(&mut out, app, theme, width, message, close);
             }
         }
+        // Кликабельна только строка вызова, остальные — для кликов по файлам.
+        tools.resize(start, None);
+        if let Entry::Tool(tool) = entry {
+            tools.push(Some(tool.call_id.clone()));
+            tools.resize(out.len(), None);
+        } else {
+            tools.resize(out.len(), None);
+        }
     }
-    out
+    (out, tools)
 }
 
 /// Обновить кэш веток: завершённые пересобираются только при изменении.
@@ -418,6 +469,7 @@ fn refresh_cache(app: &mut App, theme: Theme, width: usize, now: Instant) {
         app.feed_cache.push(CachedBranch {
             revision: u64::MAX,
             lines: Vec::new(),
+            tools: Vec::new(),
         });
     }
     app.feed_cache.truncate(app.branches.len());
@@ -439,10 +491,11 @@ fn refresh_cache(app: &mut App, theme: Theme, width: usize, now: Instant) {
         })
         .collect();
     for index in rebuild {
-        let lines = branch_lines(app, theme, width, &app.branches[index], now);
+        let (lines, tools) = branch_lines(app, theme, width, &app.branches[index], now);
         app.feed_cache[index] = CachedBranch {
             revision: app.branches[index].revision,
             lines,
+            tools,
         };
     }
 }
@@ -485,22 +538,26 @@ fn feed_window(
     let start = app.scroll;
     let end = (start + height).min(total);
     let mut out = Vec::new();
+    let mut tools: Vec<Option<String>> = Vec::new();
     for (index, cached) in app.feed_cache.iter().enumerate() {
         let branch_start = offsets[index];
         if index > 0 && branch_start > 0 {
             let separator = branch_start - 1;
             if separator >= start && separator < end {
                 out.push(Line::default());
+                tools.push(None);
             }
         }
         let from = start.max(branch_start);
         let to = end.min(branch_start + cached.lines.len());
         if from < to {
-            out.extend(
-                cached.lines[from - branch_start..to - branch_start]
-                    .iter()
-                    .cloned(),
-            );
+            let range = from - branch_start..to - branch_start;
+            out.extend(cached.lines[range.clone()].iter().cloned());
+            if cached.tools.len() == cached.lines.len() {
+                tools.extend(cached.tools[range].iter().cloned());
+            } else {
+                tools.resize(out.len(), None);
+            }
         }
     }
     if !note_lines.is_empty() && position < end {
@@ -508,9 +565,11 @@ fn feed_window(
         let to = (end - position).min(note_lines.len());
         if from < to {
             out.extend(note_lines[from..to].iter().cloned());
+            tools.resize(out.len(), None);
         }
     }
     app.last_visible = out.iter().map(plain_line).collect();
+    app.feed_tools = tools;
     (out, offsets, total)
 }
 
@@ -804,7 +863,262 @@ fn wrap_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<Line<'static>> {
 
 const FENCE: &str = "```";
 
+/// Выравнивание колонки таблицы.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+/// Ячейки строки таблицы без обрамляющих `|`.
+fn table_cells(line: &str) -> Vec<String> {
+    let mut text = line.trim();
+    if let Some(rest) = text.strip_prefix('|') {
+        text = rest;
+    }
+    if let Some(rest) = text.strip_suffix('|') {
+        text = rest;
+    }
+    text.split('|')
+        .map(|cell| cell.trim().to_string())
+        .collect()
+}
+
+/// Разделитель шапки таблицы: `|---|:--:|` → выравнивания колонок.
+fn table_separator(line: &str) -> Option<Vec<Align>> {
+    let trimmed = line.trim();
+    if !trimmed.contains('-') || !trimmed.contains('|') {
+        return None;
+    }
+    let cells = table_cells(trimmed);
+    if cells.is_empty() {
+        return None;
+    }
+    let mut aligns = Vec::with_capacity(cells.len());
+    for cell in cells {
+        if cell.is_empty() || !cell.contains('-') || !cell.chars().all(|ch| ch == '-' || ch == ':')
+        {
+            return None;
+        }
+        let left = cell.starts_with(':');
+        let right = cell.ends_with(':');
+        aligns.push(match (left, right) {
+            (true, true) => Align::Center,
+            (false, true) => Align::Right,
+            _ => Align::Left,
+        });
+    }
+    Some(aligns)
+}
+
+/// Таблица с позиции `index`: шапка, выравнивания, строки и номер следующей строки.
+#[allow(clippy::type_complexity)]
+fn parse_table(
+    lines: &[&str],
+    index: usize,
+) -> Option<(Vec<String>, Vec<Align>, Vec<Vec<String>>, usize)> {
+    let header_line = lines.get(index)?;
+    if !header_line.contains('|') {
+        return None;
+    }
+    let header = table_cells(header_line);
+    if header.len() < 2 {
+        return None;
+    }
+    let aligns = table_separator(lines.get(index + 1)?)?;
+    if aligns.len() != header.len() {
+        return None;
+    }
+    let mut rows = Vec::new();
+    let mut next = index + 2;
+    while let Some(line) = lines.get(next) {
+        if line.trim().is_empty() || !line.contains('|') {
+            break;
+        }
+        let cells = table_cells(line);
+        if cells.len() != header.len() {
+            break;
+        }
+        rows.push(cells);
+        next += 1;
+    }
+    Some((header, aligns, rows, next))
+}
+
+/// Убрать простое inline-оформление из ячейки.
+fn strip_inline(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '`' => {}
+            '*' => {
+                while chars.peek() == Some(&'*') {
+                    chars.next();
+                }
+            }
+            '[' => {
+                let mut label = String::new();
+                let mut closed = false;
+                for next in chars.by_ref() {
+                    if next == ']' {
+                        closed = true;
+                        break;
+                    }
+                    label.push(next);
+                }
+                if closed && chars.peek() == Some(&'(') {
+                    let mut depth = 0usize;
+                    for next in chars.by_ref() {
+                        match next {
+                            '(' => depth += 1,
+                            ')' => {
+                                depth = depth.saturating_sub(1);
+                                if depth == 0 {
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    out.push_str(&label);
+                } else {
+                    out.push('[');
+                    out.push_str(&label);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Ячейка по ширине колонки: обрезка и выравнивание.
+fn fit_cell(text: &str, width: usize, align: Align, theme: Theme) -> String {
+    let plain = strip_inline(text);
+    let text = truncate(&plain, width, theme);
+    let pad = width.saturating_sub(width_of(&text));
+    match align {
+        Align::Left => format!("{text}{}", " ".repeat(pad)),
+        Align::Right => format!("{}{text}", " ".repeat(pad)),
+        Align::Center => {
+            let left = pad / 2;
+            format!("{}{text}{}", " ".repeat(left), " ".repeat(pad - left))
+        }
+    }
+}
+
+/// Отрисовать таблицу рамками; при нехватке ширины колонки сужаются.
+fn push_table(
+    out: &mut Vec<Line<'static>>,
+    header: &[String],
+    aligns: &[Align],
+    rows: &[Vec<String>],
+    width: usize,
+    theme: Theme,
+) {
+    let columns = aligns.len();
+    if columns == 0 {
+        return;
+    }
+    let mut widths = vec![3usize; columns];
+    for (index, cell) in header.iter().enumerate().take(columns) {
+        widths[index] = widths[index].max(width_of(&strip_inline(cell)));
+    }
+    for row in rows {
+        for (index, cell) in row.iter().enumerate().take(columns) {
+            widths[index] = widths[index].max(width_of(&strip_inline(cell)));
+        }
+    }
+    let total = |widths: &[usize]| widths.iter().sum::<usize>() + 3 * columns + 1;
+    while total(&widths) > width && widths.iter().any(|column| *column > 3) {
+        let mut widest = 0;
+        for (index, column) in widths.iter().enumerate() {
+            if *column > widths[widest] {
+                widest = index;
+            }
+        }
+        widths[widest] -= 1;
+    }
+    let (tl, tm, tr, ml, mm, mr, bl, bm, br, vertical, horizontal) = if theme.ascii {
+        ("+", "+", "+", "+", "+", "+", "+", "+", "+", "|", "-")
+    } else {
+        ("┌", "┬", "┐", "├", "┼", "┤", "└", "┴", "┘", "│", "─")
+    };
+    let border = |left: &str, middle: &str, right: &str| {
+        let mut text = String::from(left);
+        for (index, column) in widths.iter().enumerate() {
+            if index > 0 {
+                text.push_str(middle);
+            }
+            text.push_str(&horizontal.repeat(column + 2));
+        }
+        text.push_str(right);
+        Line::from(Span::styled(text, dim(theme)))
+    };
+    let row_line = |cells: &[String], strong: bool| {
+        let mut spans = vec![Span::styled(vertical.to_string(), dim(theme))];
+        for (index, column) in widths.iter().enumerate() {
+            let raw = cells.get(index).map(String::as_str).unwrap_or("");
+            let align = aligns.get(index).copied().unwrap_or(Align::Left);
+            let text = fit_cell(raw, *column, align, theme);
+            let style = if strong { bold(theme) } else { Style::new() };
+            spans.push(Span::styled(format!(" {text} "), style));
+            spans.push(Span::styled(vertical.to_string(), dim(theme)));
+        }
+        Line::from(spans)
+    };
+    out.push(border(tl, tm, tr));
+    out.push(row_line(header, true));
+    if !rows.is_empty() {
+        out.push(border(ml, mm, mr));
+        for row in rows {
+            out.push(row_line(row, false));
+        }
+    }
+    out.push(border(bl, bm, br));
+}
+
+/// Markdown с поддержкой таблиц: таблицы рисуются рамками, остальное — как раньше.
 fn markdown_lines(text: &str, width: usize, theme: Theme) -> Vec<Line<'static>> {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut out = Vec::new();
+    let mut chunk: Vec<&str> = Vec::new();
+    let mut index = 0;
+    let mut code = false;
+    while index < lines.len() {
+        let raw = lines[index];
+        if raw.trim_start().starts_with(FENCE) {
+            code = !code;
+            chunk.push(raw);
+            index += 1;
+            continue;
+        }
+        if !code {
+            if let Some((header, aligns, rows, next)) = parse_table(&lines, index) {
+                if !chunk.is_empty() {
+                    out.extend(markdown_text_lines(&chunk.join("\n"), width, theme));
+                    chunk.clear();
+                }
+                push_table(&mut out, &header, &aligns, &rows, width, theme);
+                index = next;
+                continue;
+            }
+        }
+        chunk.push(raw);
+        index += 1;
+    }
+    if !chunk.is_empty() {
+        out.extend(markdown_text_lines(&chunk.join("\n"), width, theme));
+    }
+    if out.is_empty() {
+        out.push(Line::default());
+    }
+    out
+}
+
+fn markdown_text_lines(text: &str, width: usize, theme: Theme) -> Vec<Line<'static>> {
     let mut out = Vec::new();
     let mut code = false;
     let code_style = if theme.color {
@@ -819,13 +1133,11 @@ fn markdown_lines(text: &str, width: usize, theme: Theme) -> Vec<Line<'static>> 
                 code = false;
                 continue;
             }
-            let prefix = "  ";
-            let body_width = width.saturating_sub(2).max(1);
-            for line in wrap_spans(vec![Span::styled(raw.to_string(), code_style)], body_width) {
-                let mut spans = vec![Span::styled(prefix.to_string(), code_style)];
-                spans.extend(line.spans);
-                out.push(Line::from(spans));
-            }
+            // Схемы и ASCII-графика сохраняют выравнивание: строки не переносим.
+            out.push(Line::from(vec![
+                Span::styled("  ".to_string(), code_style),
+                Span::styled(raw.to_string(), code_style),
+            ]));
             continue;
         }
         if trimmed.starts_with(FENCE) {
@@ -968,10 +1280,26 @@ fn push_assistant(
         format!("{pipe}   ")
     };
     let text_width = width.saturating_sub(width_of(&first_prefix)).max(1);
-    for (index, line) in markdown_lines(text, text_width, theme)
-        .into_iter()
-        .enumerate()
-    {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let first = lines
+        .iter()
+        .position(|line| !line.trim().is_empty())
+        .unwrap_or(0);
+    // Таблица и блок кода начинаются с новой строки, а не после подписи.
+    let own_line = parse_table(&lines, first).is_some()
+        || lines
+            .get(first)
+            .map(|line| line.trim_start().starts_with(FENCE))
+            .unwrap_or(false);
+    let mut index = 0;
+    if own_line {
+        out.push(Line::from(Span::styled(
+            first_prefix.clone(),
+            extra(theme, Color::Cyan),
+        )));
+        index = 1;
+    }
+    for line in markdown_lines(text, text_width, theme) {
         let mut spans = vec![if index == 0 {
             Span::styled(first_prefix.clone(), extra(theme, Color::Cyan))
         } else {
@@ -979,6 +1307,7 @@ fn push_assistant(
         }];
         spans.extend(line.spans);
         out.push(Line::from(spans));
+        index += 1;
     }
 }
 fn push_tool(
@@ -1000,6 +1329,15 @@ fn push_tool(
         Some(_) => ("!", extra(theme, Color::Red)),
     };
     let suffix = tool_suffix(app, theme, tool, now);
+    let failed = matches!(
+        &tool.done,
+        Some(done) if !(done.outcome == "exited" && done.exit_code == Some(0))
+    );
+    let suffix_style = if failed {
+        extra(theme, Color::Red)
+    } else {
+        dim(theme)
+    };
     let prefix = format!("{mark} {symbol} shell  ");
     let available = width
         .saturating_sub(width_of(&prefix))
@@ -1010,11 +1348,20 @@ fn push_tool(
         Span::styled(format!("{symbol} "), style),
         Span::styled("shell  ".to_string(), dim(theme)),
         Span::raw(command),
-        Span::styled(suffix, dim(theme)),
+        Span::styled(suffix, suffix_style),
     ]));
 
     let done = tool.done.as_ref();
     if tool.expanded {
+        // Полная команда: в свёрнутом виде она обрезана до ширины строки.
+        if width_of(&tool.command) > available {
+            for line in wrap(&tool.command, width.saturating_sub(width_of(pipe) + 3)) {
+                out.push(Line::from(vec![
+                    Span::styled(format!("{pipe}   "), dim(theme)),
+                    Span::raw(line),
+                ]));
+            }
+        }
         for line in tool.stdout.lines() {
             out.push(Line::from(vec![
                 Span::styled(format!("{pipe}   "), dim(theme)),
@@ -1055,7 +1402,8 @@ fn tool_suffix(app: &App, theme: Theme, tool: &ToolView, now: Instant) -> String
         Some(done) => {
             if done.outcome == "exited" && done.exit_code == Some(0) {
                 let mut suffix = format!(
-                    "  {dot}  {}  {dot}  {}",
+                    "  {dot}  {}  {dot}  {}  {dot}  {}",
+                    tr(app.lang, "tui.ok"),
                     duration_text(app.lang, done.duration),
                     output_text(app.lang, tool.stdout_lines())
                 );

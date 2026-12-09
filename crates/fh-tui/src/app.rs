@@ -1,6 +1,6 @@
 //! Цикл TUI: терминал, ввод, события прогона, отмена.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -19,7 +19,7 @@ use futures_util::StreamExt;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::model::{App, FileMenu, Menu, MenuItem, ModelMenu, Theme};
+use crate::model::{App, EffortMenu, FileMenu, Menu, MenuItem, ModelMenu, Theme};
 use crate::render::render;
 
 /// Настройки запуска TUI.
@@ -71,8 +71,13 @@ enum UiEvent {
 
 /// Запустить TUI до выхода.
 pub async fn run(options: TuiOptions) -> Result<(), String> {
+    let config = fh_store::Config::load();
     let mut theme = Theme {
-        color: options.color,
+        color: if options.color {
+            config.color.unwrap_or(true)
+        } else {
+            false
+        },
         ascii: options.ascii,
     };
     let mut terminal = ratatui::init();
@@ -83,7 +88,6 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
     } else {
         PathBuf::from(&options.session.info().cwd)
     };
-    let config = fh_store::Config::load();
     if config.elevate && !is_admin() {
         return elevate(options.lang);
     }
@@ -95,6 +99,10 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
     app.context_window = options.context_window.filter(|window| *window > 0);
     app.session_dir = options.session.dir().to_path_buf();
     app.trust = config.trust;
+    apply_config(&mut app, &config);
+    if !app.mouse {
+        let _ = execute!(std::io::stdout(), DisableMouseCapture);
+    }
     let workspace = fh_store::Workspace::discover(&cwd);
     app.mcp = workspace
         .mcp
@@ -228,6 +236,7 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
                                 } else {
                                     "Тема: без цвета".to_string()
                                 });
+                                save_color(theme.color);
                             }
                             Action::Mouse => {
                                 app.mouse = !app.mouse;
@@ -241,6 +250,7 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
                                 } else {
                                     "Мышь: захват выключен".to_string()
                                 });
+                                save_state(&app);
                             }
                             Action::Trust => {
                                 let mut config = fh_store::Config::load();
@@ -257,9 +267,11 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
                         }
                     }
                     Some(Ok(TermEvent::Paste(text))) => {
-                        let lines = text.split('\n').count();
-                        app.input.insert_str(&text);
-                        app.pasted_lines = (lines > 2).then_some(lines);
+                        if !drop_files(&mut app, &text) {
+                            let lines = text.split('\n').count();
+                            app.input.insert_str(&text);
+                            app.pasted_lines = (lines > 2).then_some(lines);
+                        }
                     }
                     Some(Ok(TermEvent::Mouse(mouse))) => handle_mouse(&mut app, mouse),
                     Some(Ok(_)) => {}
@@ -470,7 +482,7 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
                 let no_args = [
                     "help", "quit", "exit", "status", "usage", "mcp", "skills", "copy", "diff",
                     "init", "review", "context", "theme", "mouse", "export", "new", "undo", "fork",
-                    "vim",
+                    "vim", "model", "effort",
                 ];
                 if no_args.contains(&command.as_str()) {
                     app.input.set(&format!("/{command}"));
@@ -535,7 +547,40 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
                 if let Some(menu) = app.model_menu.take() {
                     if let Some(model) = menu.items.get(menu.index) {
                         app.model = model.clone();
-                        app.note = Some(format!("Модель: {model}"));
+                        app.note = Some(format!("{}: {model}", tr(app.lang, "tui.model.set")));
+                        app.effort_menu = Some(effort_menu(app.lang));
+                        save_state(app);
+                    }
+                }
+                return Action::None;
+            }
+            _ => return Action::None,
+        }
+    }
+    if app.effort_menu.is_some() {
+        match key.code {
+            KeyCode::Esc => {
+                app.effort_menu = None;
+                return Action::None;
+            }
+            KeyCode::Up => {
+                if let Some(menu) = &mut app.effort_menu {
+                    menu.index = menu.index.saturating_sub(1);
+                }
+                return Action::None;
+            }
+            KeyCode::Down => {
+                if let Some(menu) = &mut app.effort_menu {
+                    menu.index = (menu.index + 1).min(menu.items.len().saturating_sub(1));
+                }
+                return Action::None;
+            }
+            KeyCode::Enter => {
+                if let Some(menu) = app.effort_menu.take() {
+                    if let Some((label, value)) = menu.items.get(menu.index) {
+                        app.effort = value.clone();
+                        app.note = Some(format!("{}: {label}", tr(app.lang, "tui.effort.set")));
+                        save_state(app);
                     }
                 }
                 return Action::None;
@@ -913,6 +958,11 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) {
         MouseEventKind::ScrollDown => app.page_down(3),
         MouseEventKind::Down(MouseButton::Left) => {
             let row = mouse.row.saturating_sub(app.feed_y) as usize;
+            // Клик по строке вызова раскрывает команду и её вывод.
+            if let Some(Some(call_id)) = app.feed_tools.get(row).cloned() {
+                app.toggle_expand_call(&call_id);
+                return;
+            }
             if let Some(line) = app.last_visible.get(row) {
                 if let Some(path) = path_at(line, mouse.column as usize, &app.cwd) {
                     open_path(&path);
@@ -1063,6 +1113,43 @@ fn insert_file(app: &mut App, path: &str) {
     app.file_menu = None;
 }
 
+/// Применить сохранённое состояние к приложению.
+fn apply_config(app: &mut App, config: &fh_store::Config) {
+    app.effort = config.effort.clone();
+    app.thinking = config.thinking.unwrap_or(app.thinking);
+    app.vim = config.vim.unwrap_or(app.vim);
+    app.vim_normal = app.vim;
+    app.mouse = config.mouse.unwrap_or(app.mouse);
+}
+
+/// Запомнить последнее состояние TUI в config.json.
+fn save_state(app: &App) {
+    let mut config = fh_store::Config::load();
+    config.model = Some(app.model.clone());
+    config.effort = app.effort.clone();
+    config.thinking = Some(app.thinking);
+    config.vim = Some(app.vim);
+    config.mouse = Some(app.mouse);
+    let _ = config.save();
+}
+
+/// Запомнить выбранное оформление.
+fn save_color(color: bool) {
+    let mut config = fh_store::Config::load();
+    config.color = Some(color);
+    let _ = config.save();
+}
+
+/// Меню уровней мышления: сброс и три уровня.
+fn effort_menu(lang: Lang) -> EffortMenu {
+    EffortMenu::new(vec![
+        (tr(lang, "tui.effort.default").to_string(), None),
+        ("low".to_string(), Some("low".to_string())),
+        ("medium".to_string(), Some("medium".to_string())),
+        ("high".to_string(), Some("high".to_string())),
+    ])
+}
+
 fn menu_items(lang: Lang) -> Vec<MenuItem> {
     tr(lang, "tui.menu")
         .lines()
@@ -1147,10 +1234,11 @@ fn slash_command(app: &mut App) -> Action {
     if command == "effort" || command.starts_with("effort ") {
         let value = command.strip_prefix("effort").unwrap_or("").trim();
         if value.is_empty() {
-            app.note = Some("Уровни: low, medium, high".to_string());
+            app.effort_menu = Some(effort_menu(app.lang));
         } else {
             app.effort = Some(value.to_string());
-            app.note = Some(format!("Reasoning: {value}"));
+            app.note = Some(format!("{}: {value}", tr(app.lang, "tui.effort.set")));
+            save_state(app);
         }
         return Action::None;
     }
@@ -1164,6 +1252,7 @@ fn slash_command(app: &mut App) -> Action {
             "Thinking: {}",
             if app.thinking { "on" } else { "off" }
         ));
+        save_state(app);
         return Action::None;
     }
     if command == "vim" {
@@ -1174,6 +1263,7 @@ fn slash_command(app: &mut App) -> Action {
         } else {
             "VIM выключен".to_string()
         });
+        save_state(app);
         return Action::None;
     }
     if command == "fork" {
@@ -1339,10 +1429,16 @@ fn slash_command(app: &mut App) -> Action {
     if command == "model" || command.starts_with("model ") {
         let name = command.strip_prefix("model").unwrap_or("").trim();
         if name.is_empty() {
-            app.note = Some(tr(app.lang, "tui.model.usage").to_string());
+            if app.models.is_empty() {
+                app.note = Some(tr(app.lang, "tui.model.usage").to_string());
+            } else {
+                app.model_menu = Some(ModelMenu::new(app.models.clone()));
+            }
         } else {
             app.model = name.to_string();
             app.note = Some(format!("{}: {name}", tr(app.lang, "tui.model.set")));
+            app.effort_menu = Some(effort_menu(app.lang));
+            save_state(app);
         }
         return Action::None;
     }
@@ -1481,6 +1577,165 @@ fn rename_session(app: &App, title: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// MIME изображения по расширению файла.
+fn image_mime(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "bmp" => Some("image/bmp"),
+        _ => None,
+    }
+}
+
+/// Разбить текст перетаскивания на токены: по строкам и пробелам вне кавычек.
+fn split_drop(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    for ch in text.chars() {
+        match ch {
+            '\r' => {}
+            '\n' if quote.is_none() => {
+                if !current.trim().is_empty() {
+                    out.push(current.trim().to_string());
+                }
+                current.clear();
+            }
+            '"' | '\'' if quote.is_none() => {
+                quote = Some(ch);
+                current.push(ch);
+            }
+            c if Some(c) == quote => {
+                quote = None;
+                current.push(c);
+            }
+            ' ' if quote.is_none() => {
+                if !current.trim().is_empty() {
+                    out.push(current.trim().to_string());
+                }
+                current.clear();
+            }
+            c => current.push(c),
+        }
+    }
+    if !current.trim().is_empty() {
+        out.push(current.trim().to_string());
+    }
+    out
+}
+
+/// Процентное декодирование из `file://`-ссылки.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(hi), Some(lo)) = (hi, lo) {
+                out.push((hi * 16 + lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+/// Токен перетаскивания в путь (кавычки и `file://` убираются).
+fn drop_token_to_path(token: &str) -> Option<PathBuf> {
+    let mut text = token.trim();
+    if text.len() >= 2
+        && ((text.starts_with('"') && text.ends_with('"'))
+            || (text.starts_with('\'') && text.ends_with('\'')))
+    {
+        text = &text[1..text.len() - 1];
+    }
+    if let Some(rest) = text.strip_prefix("file://") {
+        let decoded = percent_decode(rest);
+        let trimmed = decoded.trim_start_matches('/');
+        let local = trimmed
+            .get(..2)
+            .map(|head| head.ends_with(':'))
+            .unwrap_or(false);
+        let path = if local {
+            trimmed.replace('/', "\\")
+        } else {
+            format!("\\\\{}", decoded.trim_start_matches('/').replace('/', "\\"))
+        };
+        return Some(PathBuf::from(path));
+    }
+    if text.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(text))
+    }
+}
+
+/// Существующие файлы из текста перетаскивания.
+fn parse_dropped(text: &str) -> Vec<PathBuf> {
+    split_drop(text)
+        .iter()
+        .filter_map(|token| drop_token_to_path(token))
+        .filter(|path| path.is_file())
+        .collect()
+}
+
+/// Прикрепить перетащенные файлы: картинки — вложением, остальные — ссылкой `@`.
+/// Возвращает false, если файлов в тексте нет (тогда текст вставляется как есть).
+fn drop_files(app: &mut App, text: &str) -> bool {
+    let paths = parse_dropped(text);
+    if paths.is_empty() {
+        return false;
+    }
+    let mut mentions = Vec::new();
+    for path in paths {
+        match image_mime(&path) {
+            Some(mime) => match std::fs::read(&path) {
+                Ok(bytes) if bytes.len() <= 4_000_000 => {
+                    app.images.push(ImageInput {
+                        mime: mime.to_string(),
+                        base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+                    });
+                }
+                _ => {
+                    app.note = Some(tr(app.lang, "tui.image.failed").to_string());
+                    return true;
+                }
+            },
+            None => mentions.push(path.display().to_string()),
+        }
+    }
+    if mentions.is_empty() {
+        app.note = Some(format!(
+            "{}: {}",
+            tr(app.lang, "tui.image.attached"),
+            app.images.len()
+        ));
+        return true;
+    }
+    for path in &mentions {
+        let quoted = if path.contains(' ') {
+            format!("\"{path}\" ")
+        } else {
+            format!("{path} ")
+        };
+        app.input.insert_str(&format!("@{quoted}"));
+    }
+    app.note = Some(format!(
+        "{}: {}",
+        tr(app.lang, "tui.drop.files"),
+        mentions.len()
+    ));
+    true
+}
+
 fn paste_image(app: &mut App) {
     let image = std::env::temp_dir().join(format!("fh-clipboard-{}.png", std::process::id()));
     let text_file = std::env::temp_dir().join(format!("fh-clipboard-{}.txt", std::process::id()));
@@ -1493,9 +1748,11 @@ fn paste_image(app: &mut App) {
     let code = status.ok().and_then(|status| status.code());
     if code == Some(2) {
         if let Ok(text) = std::fs::read_to_string(&text_file) {
-            let lines = text.split('\n').count();
-            app.input.insert_str(&text);
-            app.pasted_lines = (lines > 2).then_some(lines);
+            if !drop_files(app, &text) {
+                let lines = text.split('\n').count();
+                app.input.insert_str(&text);
+                app.pasted_lines = (lines > 2).then_some(lines);
+            }
         }
         let _ = std::fs::remove_file(&text_file);
         return;
@@ -1686,7 +1943,7 @@ fn start_turn(
         &mcp_names,
     );
     let images = std::mem::take(&mut app.images);
-    let cfg = AgentConfig {
+    let mut cfg = AgentConfig {
         max_turns: options.max_turns,
         transcript_path,
         initial_messages: messages,
@@ -1724,6 +1981,17 @@ fn start_turn(
             )
         });
     app.pricing = pricing;
+    cfg.provider = api.clone();
+    cfg.context_window = options.context_window;
+    if let Some(compaction) = fh_store::Config::load().compaction {
+        let config_json = serde_json::json!({
+            "provider": cfg.provider,
+            "model": app.model,
+            "context_window": cfg.context_window,
+            "compaction": compaction,
+        });
+        cfg.compaction = fh_core::compaction_settings(&config_json);
+    }
     let client = ChatClient::with_api(api, base, app.model.clone(), key)
         .with_options(app.effort.clone(), app.thinking);
     let shell_cfg = ShellConfig {
@@ -1771,6 +2039,16 @@ fn start_turn(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Каталог данных для тестов: не трогаем настоящий config.json.
+    fn test_home() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let dir = std::env::temp_dir().join(format!("fh-tui-home-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).expect("каталог данных для тестов");
+            std::env::set_var("FREEHAND_HOME", dir);
+        });
+    }
     use crate::model::CachedBranch;
     use ratatui::text::Line;
 
@@ -1930,6 +2208,7 @@ mod tests {
         app.feed_cache.push(CachedBranch {
             revision: 0,
             lines: vec![Line::from("строка про shell")],
+            tools: Vec::new(),
         });
         assert_eq!(
             handle_key(&mut app, key(KeyCode::Char('f'), KeyModifiers::CONTROL)),
@@ -1998,6 +2277,7 @@ mod tests {
 
     #[test]
     fn slash_model_switches_the_model() {
+        test_home();
         let mut app = App::new(Lang::Ru, "m", "c");
         app.input.set("/model test-model-2");
         assert_eq!(
@@ -2010,6 +2290,159 @@ mod tests {
             .as_deref()
             .unwrap_or_default()
             .contains("test-model-2"));
+    }
+
+    #[test]
+    fn slash_model_opens_picker_then_effort_menu() {
+        test_home();
+        let mut app = App::new(Lang::Ru, "m", "c");
+        app.models = vec!["model-a".to_string(), "model-b".to_string()];
+        app.input.set("/model");
+        assert_eq!(
+            handle_key(&mut app, key(KeyCode::Enter, KeyModifiers::NONE)),
+            Action::None
+        );
+        assert!(app.model_menu.is_some());
+
+        handle_key(&mut app, key(KeyCode::Down, KeyModifiers::NONE));
+        handle_key(&mut app, key(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.model, "model-b");
+        assert!(app.model_menu.is_none());
+        assert!(app.effort_menu.is_some());
+
+        handle_key(&mut app, key(KeyCode::Down, KeyModifiers::NONE));
+        handle_key(&mut app, key(KeyCode::Down, KeyModifiers::NONE));
+        handle_key(&mut app, key(KeyCode::Down, KeyModifiers::NONE));
+        handle_key(&mut app, key(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.effort.as_deref(), Some("high"));
+        assert!(app.effort_menu.is_none());
+    }
+
+    #[test]
+    fn effort_menu_offers_default_and_esc_cancels() {
+        test_home();
+        let mut app = App::new(Lang::Ru, "m", "c");
+        app.effort = Some("low".to_string());
+        app.input.set("/effort");
+        handle_key(&mut app, key(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.effort_menu.is_some());
+        handle_key(&mut app, key(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.effort_menu.is_none());
+        assert_eq!(app.effort.as_deref(), Some("low"));
+
+        app.input.set("/effort");
+        handle_key(&mut app, key(KeyCode::Enter, KeyModifiers::NONE));
+        handle_key(&mut app, key(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.effort, None);
+    }
+
+    #[test]
+    fn dropped_files_become_mentions_and_images() {
+        let dir = std::env::temp_dir().join(format!("fh-drop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let note = dir.join("note.txt");
+        std::fs::write(&note, "hello").expect("write");
+        let pic = dir.join("pic.png");
+        std::fs::write(&pic, [0x89, 0x50, 0x4e, 0x47]).expect("write");
+
+        let text = format!("\"{}\"\n{}", note.display(), pic.display());
+        let mut app = App::new(Lang::Ru, "m", "c");
+        assert!(drop_files(&mut app, &text));
+        assert_eq!(app.images.len(), 1);
+        assert_eq!(app.images[0].mime, "image/png");
+        assert!(app.input.text().starts_with('@'));
+        assert!(app.input.text().contains("note.txt"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plain_text_is_not_a_drop() {
+        let mut app = App::new(Lang::Ru, "m", "c");
+        assert!(!drop_files(&mut app, "просто текст без файлов"));
+        assert!(app.images.is_empty());
+    }
+
+    #[test]
+    fn quoted_drop_with_spaces_is_one_file() {
+        let dir = std::env::temp_dir().join(format!("fh drop {}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let note = dir.join("with space.txt");
+        std::fs::write(&note, "hello").expect("write");
+
+        let paths = parse_dropped(&format!("\"{}\"", note.display()));
+        assert_eq!(paths.len(), 1);
+        assert_eq!(paths[0], note);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_uri_drop_is_understood() {
+        let dir = std::env::temp_dir().join(format!("fh-uri-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let note = dir.join("doc.txt");
+        std::fs::write(&note, "hello").expect("write");
+
+        let slashed = note.display().to_string().replace('\\', "/");
+        let uri = format!("file:///{}", slashed);
+        let paths = parse_dropped(&uri);
+        assert_eq!(paths.len(), 1);
+        assert_eq!(paths[0], note);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saved_state_is_applied_on_start() {
+        let mut app = App::new(Lang::Ru, "m", "c");
+        let config = fh_store::Config {
+            effort: Some("high".to_string()),
+            thinking: Some(true),
+            vim: Some(true),
+            mouse: Some(false),
+            ..Default::default()
+        };
+        apply_config(&mut app, &config);
+        assert_eq!(app.effort.as_deref(), Some("high"));
+        assert!(app.thinking);
+        assert!(app.vim);
+        assert!(app.vim_normal);
+        assert!(!app.mouse);
+    }
+
+    #[test]
+    fn click_expands_only_the_chosen_call() {
+        let mut app = App::new(Lang::Ru, "m", "c");
+        app.begin("q");
+        for (call_id, command) in [("a", "one"), ("b", "two")] {
+            app.on_event(&Event::ToolStarted {
+                turn_id: 1,
+                call_id: call_id.to_string(),
+                name: "shell".to_string(),
+                command: command.to_string(),
+            });
+        }
+        app.toggle_expand_call("a");
+        let expanded = |app: &App, id: &str| {
+            app.branches
+                .iter()
+                .flat_map(|branch| branch.entries.iter())
+                .filter_map(|entry| match entry {
+                    crate::model::Entry::Tool(tool) => Some(tool),
+                    _ => None,
+                })
+                .find(|tool| tool.call_id == id)
+                .map(|tool| tool.expanded)
+                .unwrap_or(false)
+        };
+        assert!(expanded(&app, "a"));
+        assert!(!expanded(&app, "b"));
+        app.toggle_expand_call("a");
+        assert!(!expanded(&app, "a"));
     }
 
     #[test]
@@ -2077,7 +2510,7 @@ mod tests {
             Action::None
         );
         assert!(app.menu.is_some());
-        for ch in "mod".chars() {
+        for ch in "logi".chars() {
             handle_key(&mut app, key(KeyCode::Char(ch), KeyModifiers::NONE));
         }
         assert_eq!(
@@ -2085,6 +2518,6 @@ mod tests {
             Action::None
         );
         assert!(app.menu.is_none());
-        assert_eq!(app.input.text(), "/model ");
+        assert_eq!(app.input.text(), "/login ");
     }
 }

@@ -356,7 +356,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "fh-cli"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
  "clap",
@@ -375,7 +375,7 @@ dependencies = [
 
 [[package]]
 name = "fh-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "fh-providers",
  "fh-shell",
@@ -383,6 +383,7 @@ dependencies = [
  "futures-util",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror",
  "tokio",
  "tokio-util",
@@ -390,11 +391,11 @@ dependencies = [
 
 [[package]]
 name = "fh-i18n"
-version = "1.0.0"
+version = "1.1.0"
 
 [[package]]
 name = "fh-providers"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "futures-util",
  "reqwest",
@@ -406,7 +407,7 @@ dependencies = [
 
 [[package]]
 name = "fh-shell"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "thiserror",
  "tokio",
@@ -416,7 +417,7 @@ dependencies = [
 
 [[package]]
 name = "fh-store"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "fs2",
  "serde",
@@ -429,7 +430,7 @@ dependencies = [
 
 [[package]]
 name = "fh-tui"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
  "crossterm",

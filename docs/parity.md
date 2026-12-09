@@ -1,22 +1,43 @@
 # Паритет с оригиналом Freehand
 
-Аудит на 2026-12-08. База: `upstream/`, Freehand 0.1.3, commit `67dfee3a8c7e3b4bb0359d8b9a77fc909db0c3e9` (2026-12-07).
+Аудит на 2026-12-08, обновлён 2026-12-09. База: `upstream/`, Freehand 0.1.3, commit `67dfee3a8c7e3b4bb0359d8b9a77fc909db0c3e9` (2026-12-07).
 Метод: разбор `src/freehand/`, `docs/usage.md`, `docs/config.md`, `pyproject.toml` и запуск `freehand --help`; наш порт — по коду, `fh --help`, тестам и живым прогонам.
+
+Детальные построчные аудиты по подсистемам (со ссылками `путь:строка` с обеих сторон):
+
+| Отчёт | Что разобрано |
+|---|---|
+| [audit/runtime.md](audit/runtime.md) | агентный цикл, tool_specs, повторы, транскрипт, статусы |
+| [audit/context.md](audit/context.md) | `<environment>`, `context_block`, skills, `prompt.md`, hooks |
+| [audit/mcp.md](audit/mcp.md) | MCP (stdio/HTTP), ACP, профили подключений |
 
 ## Короткий ответ
 
 Полного паритета нет. Из 13 крупных групп ни одна не закрыта полностью: 10 частично, 3 не начаты.
-По объёму: оригинал — ~19,4 тыс. строк Python + ~12,6 тыс. JavaScript, 147 тестовых файлов и 1315 тестовых функций; порт — ~8,3 тыс. строк Rust и 103 теста. Это примерно четверть поверхности оригинала.
+По объёму: оригинал — ~19,4 тыс. строк Python + ~12,6 тыс. JavaScript, 147 тестовых файлов и 1315 тестовых функций; порт — ~16,1 тыс. строк Rust и 133 теста.
 
 Главное, чего не хватает для поведения «как оригинал»:
 
-1. Контекст первого сообщения: environment, `AGENTS.md`/`CLAUDE.md`, skills — уже есть; MCP-нота ещё нет, статусной строки нет.
-2. Статусная строка после хода (turn, context, tokens, cached, cost, elapsed) — уже есть (cost при наличии `pricing` в models.json).
+1. Контекст первого сообщения: environment, `AGENTS.md`/`CLAUDE.md`, skills, MCP-нота и `/trust` уже есть; расходятся детали (см. ниже).
+2. Статусная строка после хода (turn, context, tokens, cached, cost, elapsed) — формат совпал, кроме цены: в ядре нет расчёта стоимости.
 3. Провайдеры: Responses WebSocket, Copilot, Bedrock/Azure/Vertex; Responses HTTP, Anthropic Messages и OpenAI Chat уже есть.
-4. MCP HTTP и stdio уже есть (list/tools/call); ACP, hooks и пользовательские команды — нет.
+4. MCP HTTP и stdio уже есть (list/tools/call/resources/prompts); `mcp add`/`remove`, `--persistent` и ACP — нет.
 5. Веб-интерфейс, desktop, workbench (файлы, git, терминалы) — нет.
 6. TUI-команды и клавиши: 21 команда и часть клавиш, включая `Ctrl-Z`, `Esc Esc`, `!`-команды.
-7. Экспорт, статистика, gc, trace, fork, rename, удаление сессий.
+7. Экспорт, статистика, gc, trace, fork, rename, удаление сессий — частично.
+
+## Сжатие контекста: сделано
+
+`compaction` портирован из `runtime/compaction.py` в `crates/fh-core/src/compaction.rs` и включён в цикл:
+
+| Что | Где | Проверка |
+|---|---|---|
+| `PREFIX`/`SUFFIX`/`SYSTEM`/`FORMAT`/`SPLIT_FORMAT`, `validate`/`settings`/`threshold`/`estimate`/`fingerprint`/`prepare`/`serialize`/`prompt`/`overflow` | `compaction.rs` | 12 юнит-тестов |
+| Триггер по порогу и принудительно после «контекст не помещается» | `lib.rs`, `compact_context`/`recall_after_overflow` | `tests/compaction.rs` на mock-провайдере |
+| Настройка `compaction` в `config.json` (по умолчанию выключена) | `fh-store/src/config.rs`, `fh-cli`, `fh-tui` | запись/чтение, отказ при неверном значении |
+| События `compaction_started`/`compaction`/`compaction_failed` | `fh-core/src/events.rs` | NDJSON и строка в TUI/CLI |
+
+Чего в сжатии ещё нет против оригинала: ограничение выхода запроса сводки (`cap`), защита `transcript_sha` от параллельной правки, архив сводок в `out/compaction-*.json`, учёт usage сводки в метре и классификация отказа модели.
 
 ## Важное ограничение
 

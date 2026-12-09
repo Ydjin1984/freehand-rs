@@ -53,6 +53,31 @@ pub enum Event {
         /// Короткий фрагмент stderr для UI.
         stderr_preview: String,
     },
+    /// Начало сжатия контекста.
+    CompactionStarted {
+        /// Оценка контекста до сжатия.
+        tokens_before: u64,
+        /// Причина: threshold или overflow.
+        reason: String,
+    },
+    /// Контекст сжат.
+    Compaction {
+        /// Оценка контекста до сжатия.
+        tokens_before: u64,
+        /// Оценка контекста после сжатия.
+        estimated_tokens_after: u64,
+        /// Сколько сообщений было.
+        old_items: usize,
+        /// Сколько стало.
+        new_items: usize,
+        /// Причина: threshold или overflow.
+        reason: String,
+    },
+    /// Сжатие не удалось или не имело смысла.
+    CompactionFailed {
+        /// Пояснение.
+        error: String,
+    },
     /// Конец хода.
     TurnFinished {
         /// Номер хода.
