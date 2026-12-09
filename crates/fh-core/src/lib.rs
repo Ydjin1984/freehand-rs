@@ -1204,7 +1204,24 @@ async fn compact_context(
             json!({ "role": "system", "content": compaction::SYSTEM }),
             json!({ "role": "user", "content": content }),
         ];
-        let mut rx = match client.stream(&request, &[]).await {
+        // Лимит выхода сводки: не больше 16384 и не больше свободного места окна.
+        let estimated = compaction::estimate(&Value::Array(request.clone()));
+        let cap = match cfg.context_window {
+            Some(window) => 16_384u64.min(window.saturating_sub(estimated).saturating_sub(1024)),
+            None => 16_384,
+        };
+        if cap < 256 {
+            emit(
+                on_event,
+                seq,
+                Event::CompactionFailed {
+                    error: "not enough context space to generate a summary".to_string(),
+                },
+            );
+            return false;
+        }
+        let summary_client = client.clone().with_max_tokens(cap as u32);
+        let mut rx = match summary_client.stream(&request, &[]).await {
             Ok(rx) => rx,
             Err(err) => {
                 emit(
