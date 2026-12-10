@@ -429,8 +429,10 @@ pub struct App {
     pub cancelling: bool,
     /// Использовано токенов контекста.
     pub context_used: Option<u64>,
-    /// Окно модели.
+    /// Окно модели: у каждой модели своё, смена модели его меняет.
     pub context_window: Option<u64>,
+    /// Окно задано флагом `--context-window`: смена модели его не трогает.
+    pub context_pinned: bool,
     /// Токены входа текущего хода.
     pub turn_input: u64,
     /// Токены выхода текущего хода.
@@ -554,6 +556,7 @@ impl App {
             cancelling: false,
             context_used: None,
             context_window: None,
+            context_pinned: false,
             turn_input: 0,
             turn_output: 0,
             turn_cached: 0,

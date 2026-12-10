@@ -20,7 +20,9 @@ use futures_util::StreamExt;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::model::{App, EffortMenu, FileMenu, Menu, MenuItem, ModelMenu, Theme, UpdateState};
+use crate::model::{
+    group_digits, App, EffortMenu, FileMenu, Menu, MenuItem, ModelMenu, Theme, UpdateState,
+};
 use crate::render::render;
 
 /// Настройки запуска TUI.
@@ -41,6 +43,8 @@ pub struct TuiOptions {
     pub max_turns: u32,
     /// Окно контекста модели в токенах (для шкалы).
     pub context_window: Option<u64>,
+    /// Окно задано флагом `--context-window`, а не каталогом моделей.
+    pub context_pinned: bool,
     /// Цены модели за миллион токенов.
     pub pricing: Option<fh_store::Pricing>,
     /// Цвет.
@@ -99,6 +103,7 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
         cwd.display().to_string(),
     );
     app.context_window = options.context_window.filter(|window| *window > 0);
+    app.context_pinned = options.context_pinned;
     app.session_dir = options.session.dir().to_path_buf();
     app.trust = config.trust;
     apply_config(&mut app, &config);
@@ -338,7 +343,7 @@ pub async fn run(options: TuiOptions) -> Result<(), String> {
                                     fallback_choice(&error, &app.model, &app.fallback)
                                 {
                                     if let Some(prompt) = app.last_prompt.clone() {
-                                        app.model = fallback.clone();
+                                        retune_model(&mut app, &fallback);
                                         app.fallback.retain(|known| known != &fallback);
                                         app.note = Some(format!(
                                             "Провайдер недоступен, переключаюсь на {fallback}"
@@ -624,10 +629,7 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Action {
             KeyCode::Enter => {
                 if let Some(menu) = app.model_menu.take() {
                     if let Some(model) = menu.items.get(menu.index) {
-                        app.model = model.clone();
-                        app.note = Some(format!("{}: {model}", tr(app.lang, "tui.model.set")));
-                        app.effort_menu = Some(effort_menu(app.lang));
-                        save_state(app);
+                        set_model(app, model);
                     }
                 }
                 return Action::None;
@@ -1206,6 +1208,40 @@ fn apply_config(app: &mut App, config: &fh_store::Config) {
     app.mouse = config.mouse.unwrap_or(app.mouse);
 }
 
+/// Подтянуть свойства выбранной модели из каталога: окно контекста и цены у
+/// каждой модели свои (в оригинале — `session.model_changes`). Соединение —
+/// `baseUrl`, `api`, ключ — остаётся прежним.
+fn retune_model(app: &mut App, model: &str) {
+    app.model = model.to_string();
+    let workspace = fh_store::Workspace::discover(Path::new(&app.cwd));
+    if let Some(resolved) = workspace.resolve(Some(model), None, None) {
+        if !app.context_pinned {
+            app.context_window = resolved.context_window;
+        }
+        app.pricing = resolved.pricing;
+    }
+}
+
+/// Сменить модель по `/model` или из меню Alt-P: свойства модели, меню уровня
+/// мышления и запомненный выбор.
+fn set_model(app: &mut App, model: &str) {
+    retune_model(app, model);
+    let window = match app.context_window {
+        Some(window) => format!(
+            " · {} {}",
+            tr(app.lang, "tui.model.window"),
+            group_digits(window)
+        ),
+        None => String::new(),
+    };
+    app.note = Some(format!(
+        "{}: {model}{window}",
+        tr(app.lang, "tui.model.set")
+    ));
+    app.effort_menu = Some(effort_menu(app.lang));
+    save_state(app);
+}
+
 /// Запомнить последнее состояние TUI в config.json.
 fn save_state(app: &App) {
     let mut config = fh_store::Config::load();
@@ -1627,10 +1663,8 @@ fn slash_command(app: &mut App) -> Action {
                 app.model_menu = Some(ModelMenu::new(app.models.clone()));
             }
         } else {
-            app.model = name.to_string();
-            app.note = Some(format!("{}: {name}", tr(app.lang, "tui.model.set")));
-            app.effort_menu = Some(effort_menu(app.lang));
-            save_state(app);
+            let name = name.to_string();
+            set_model(app, &name);
         }
         return Action::None;
     }
@@ -2181,7 +2215,7 @@ fn start_turn(
         })),
         ..AgentConfig::default()
     };
-    let (api, base, key, pricing) = workspace
+    let (api, base, key, pricing, window) = workspace
         .resolve(Some(&app.model), None, None)
         .map(|resolved| {
             (
@@ -2189,6 +2223,7 @@ fn start_turn(
                 resolved.base_url,
                 resolved.api_key,
                 resolved.pricing,
+                resolved.context_window,
             )
         })
         .unwrap_or_else(|| {
@@ -2197,11 +2232,17 @@ fn start_turn(
                 options.api_base.clone(),
                 options.api_key.clone(),
                 options.pricing,
+                app.context_window,
             )
         });
     app.pricing = pricing;
+    if !app.context_pinned {
+        // Окно всегда от текущей модели: и смена модели, и резервная модель
+        // меняют его вместе с моделью (в оригинале — context_window(model)).
+        app.context_window = window;
+    }
     cfg.provider = api.clone();
-    cfg.context_window = options.context_window;
+    cfg.context_window = app.context_window;
     cfg.pricing = app.pricing;
     if let Some(compaction) = fh_store::Config::load().compaction {
         let config_json = serde_json::json!({
@@ -2513,6 +2554,52 @@ mod tests {
         assert!(is_script("C:\\temp\\edit.cmd"));
         assert!(is_script("edit.BAT"));
         assert!(!is_script("notepad.exe"));
+    }
+
+    #[test]
+    fn slash_model_takes_the_window_of_the_chosen_model() {
+        test_home();
+        let dir = catalog_dir("switch");
+        let mut app = App::new(Lang::Ru, "small", dir.display().to_string());
+        app.context_window = Some(262_144);
+        app.input.set("/model large");
+        handle_key(&mut app, key(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.model, "large");
+        assert_eq!(app.context_window, Some(1_000_000));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pinned_window_survives_a_model_switch() {
+        test_home();
+        let dir = catalog_dir("pinned");
+        let mut app = App::new(Lang::Ru, "small", dir.display().to_string());
+        app.context_window = Some(4096);
+        app.context_pinned = true;
+        app.input.set("/model large");
+        handle_key(&mut app, key(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.model, "large");
+        assert_eq!(app.context_window, Some(4096));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Каталог моделей во временном каталоге: small на 262144, large на 1000000.
+    fn catalog_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("fh-tui-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("каталог");
+        std::fs::write(
+            dir.join("models.json"),
+            r#"{"providers":{"p":{"baseUrl":"http://127.0.0.1:1/v1","api":"openai-completions","models":[
+                {"id":"small","contextWindow":262144},{"id":"large","contextWindow":1000000}]}}}"#,
+        )
+        .expect("models.json");
+        std::fs::write(
+            dir.join("default-model.json"),
+            r#"{"defaultModel":{"provider":"p","model":"small","contextWindow":262144}}"#,
+        )
+        .expect("default-model.json");
+        dir
     }
 
     #[test]

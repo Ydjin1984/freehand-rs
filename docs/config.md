@@ -81,8 +81,8 @@
 
 1. Флаги CLI: `--model`, `--api-base`, `--api-key-env`.
 2. Переменные окружения: `FREEHAND_MODEL`, `FREEHAND_API_BASE`, `OPENAI_CHAT_API_BASE`, ключ из `--api-key-env`.
-3. `default-model.json` / `model-config.json`.
-4. Провайдер и модель из `models.json`.
+3. `default-model.json` / `model-config.json` — для названной там модели.
+4. Провайдер и модель из `models.json` — свой `baseUrl`, `api` и ключ для каждой модели.
 5. Встроенный `gpt-4o-mini`.
 
 Поддержаны `api`: `openai-completions`/`openai-chat` (Chat Completions), `anthropic-messages` (Anthropic Messages, включая DeepSeek и Munito) и `openai-responses`/`responses` (Responses HTTP, без WebSocket). Copilot, Bedrock/Azure/Vertex пока нет.
@@ -113,6 +113,8 @@
 ```
 
 `pricing` — доллары за миллион токенов; `cacheRead` — цена кэшированного входа. Без него `/usage` показывает `cost —`.
+
+`contextWindow`, `pricing`, `baseUrl`, `api` и ключ — свойства выбранной модели: в `default-model.json` они относятся только к названной там модели. Смена модели (`/model`, Alt-P, `--model`, резервная модель) берёт их у новой модели из `models.json` — запрос уходит на её провайдера, даже если в `default-model.json` записан другой шлюз. `--api-base` по-прежнему важнее каталога, а `--context-window <N>` фиксирует окно и от смены модели не меняется.
 
 `default-model.json`:
 

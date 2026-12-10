@@ -424,6 +424,11 @@ pub const CATALOG: &[Entry] = &[
         en: "Model",
     },
     Entry {
+        key: "tui.model.window",
+        ru: "окно",
+        en: "window",
+    },
+    Entry {
         key: "tui.effort.title",
         ru: "Мышление",
         en: "Reasoning",

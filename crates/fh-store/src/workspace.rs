@@ -332,16 +332,34 @@ impl Workspace {
             }
         }
 
+        // Запись default-model.json описывает модель по умолчанию: её
+        // соединение относится только к ней. Для другой модели провайдер
+        // берётся из каталога — вместе с baseUrl, api и ключом; иначе запрос
+        // уходит на чужой шлюз (в оригинале — model_changes при смене модели).
+        let chosen = provider
+            .as_ref()
+            .and_then(|p| p.models.iter().find(|m| m.id == model_id));
+        let same_as_default = default
+            .and_then(|d| d.model.as_deref())
+            .is_some_and(|name| name == model_id.as_str());
+
         let base = base_url
             .map(str::to_string)
-            .or_else(|| default.and_then(|d| d.base_url.clone()))
+            .or_else(|| {
+                default
+                    .and_then(|d| d.base_url.clone())
+                    .filter(|_| same_as_default)
+            })
             .or_else(|| provider.as_ref().and_then(|p| p.base_url.clone()))
+            .or_else(|| default.and_then(|d| d.base_url.clone()))
             .or_else(|| std::env::var("FREEHAND_API_BASE").ok())
             .or_else(|| std::env::var("OPENAI_CHAT_API_BASE").ok())?;
 
         let api = default
             .and_then(|d| d.api.clone())
+            .filter(|_| same_as_default)
             .or_else(|| provider.as_ref().and_then(|p| p.api.clone()))
+            .or_else(|| default.and_then(|d| d.api.clone()))
             .unwrap_or_else(|| "openai-completions".to_string());
 
         let key = key_env
@@ -352,21 +370,29 @@ impl Workspace {
                     .as_deref()
                     .and_then(|id| crate::AuthStore::new().get(id))
             })
-            .or_else(|| default.and_then(|d| d.api_key.clone()))
-            .or_else(|| provider.as_ref().and_then(|p| p.api_key.clone()));
+            .or_else(|| {
+                default
+                    .and_then(|d| d.api_key.clone())
+                    .filter(|_| same_as_default)
+            })
+            .or_else(|| provider.as_ref().and_then(|p| p.api_key.clone()))
+            .or_else(|| default.and_then(|d| d.api_key.clone()));
 
-        let context_window = default.and_then(|d| d.context_window).or_else(|| {
-            provider
-                .as_ref()
-                .and_then(|p| p.models.iter().find(|m| m.id == model_id))
-                .and_then(|m| m.context_window)
-        });
-        let pricing = default.and_then(|d| d.pricing).or_else(|| {
-            provider
-                .as_ref()
-                .and_then(|p| p.models.iter().find(|m| m.id == model_id))
-                .and_then(|m| m.pricing)
-        });
+        // Окно и цены — свойства самой модели: у каждой свои.
+        let context_window = if same_as_default {
+            default
+                .and_then(|d| d.context_window)
+                .or_else(|| chosen.and_then(|m| m.context_window))
+        } else {
+            chosen.and_then(|m| m.context_window)
+        };
+        let pricing = if same_as_default {
+            default
+                .and_then(|d| d.pricing)
+                .or_else(|| chosen.and_then(|m| m.pricing))
+        } else {
+            chosen.and_then(|m| m.pricing)
+        };
 
         Some(Resolved {
             provider: provider_id.unwrap_or_else(|| "davinchi".to_string()),
@@ -538,6 +564,98 @@ mod tests {
     }
 
     #[test]
+    fn chosen_model_uses_its_own_connection() {
+        let dir = temp("connection");
+        std::fs::write(
+            dir.join("models.json"),
+            r#"{"providers":{
+                "gateway":{"baseUrl":"http://127.0.0.1:8091/v1","api":"openai-completions","apiKey":"k-gateway",
+                    "models":[{"id":"home-model","contextWindow":262144}]},
+                "remote":{"baseUrl":"https://api.example/anthropic","api":"anthropic-messages","apiKey":"k-remote",
+                    "models":[{"id":"remote-model","contextWindow":1000000}]}
+            }}"#,
+        )
+        .expect("models");
+        std::fs::write(
+            dir.join("default-model.json"),
+            r#"{"defaultModel":{"provider":"gateway","model":"home-model","baseUrl":"http://127.0.0.1:8091/v1",
+                "api":"openai-completions","apiKey":"k-gateway","contextWindow":262144}}"#,
+        )
+        .expect("default");
+        let workspace = Workspace::load(&dir);
+        // Модель по умолчанию — как записано в default-model.json.
+        let home = workspace.resolve(None, None, None).expect("default");
+        assert_eq!(home.base_url, "http://127.0.0.1:8091/v1");
+        assert_eq!(home.api, "openai-completions");
+        // Смена модели переводит запрос на её собственный провайдер.
+        let remote = workspace
+            .resolve(Some("remote-model"), None, None)
+            .expect("remote");
+        assert_eq!(remote.provider, "remote");
+        assert_eq!(remote.base_url, "https://api.example/anthropic");
+        assert_eq!(remote.api, "anthropic-messages");
+        assert_eq!(remote.api_key.as_deref(), Some("k-remote"));
+        assert_eq!(remote.context_window, Some(1_000_000));
+        // Явный --api-base по-прежнему важнее каталога.
+        let forced = workspace
+            .resolve(Some("remote-model"), Some("http://127.0.0.1:7777/v1"), None)
+            .expect("forced");
+        assert_eq!(forced.base_url, "http://127.0.0.1:7777/v1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chosen_model_keeps_its_own_window_and_prices() {
+        let dir = temp("switch");
+        std::fs::write(
+            dir.join("models.json"),
+            r#"{"providers":{"p":{"baseUrl":"http://x/v1","api":"openai-completions","apiKey":"k","models":[
+                {"id":"small","contextWindow":262144,"pricing":{"input":1.0,"output":2.0}},
+                {"id":"large","contextWindow":1000000,"pricing":{"input":0.5,"output":1.5}}
+            ]}}}"#,
+        )
+        .expect("models");
+        std::fs::write(
+            dir.join("default-model.json"),
+            r#"{"defaultModel":{"provider":"p","model":"small","contextWindow":262144,
+                "pricing":{"input":1.0,"output":2.0}}}"#,
+        )
+        .expect("default");
+        let workspace = Workspace::load(&dir);
+        // Модель по умолчанию — как записано в default-model.json.
+        let home = workspace.resolve(None, None, None).expect("default");
+        assert_eq!(home.model, "small");
+        assert_eq!(home.context_window, Some(262144));
+        // Смена модели берёт её собственное окно, а не окно модели по умолчанию.
+        let other = workspace.resolve(Some("large"), None, None).expect("large");
+        assert_eq!(other.model, "large");
+        assert_eq!(other.context_window, Some(1_000_000));
+        assert_eq!(other.pricing.map(|p| p.input), Some(0.5));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unknown_model_does_not_borrow_the_default_window() {
+        let dir = temp("unknown");
+        std::fs::write(
+            dir.join("models.json"),
+            r#"{"providers":{"p":{"baseUrl":"http://x/v1","api":"openai-completions","models":[{"id":"small","contextWindow":262144}]}}}"#,
+        )
+        .expect("models");
+        std::fs::write(
+            dir.join("default-model.json"),
+            r#"{"defaultModel":{"provider":"p","model":"small","baseUrl":"http://x/v1","contextWindow":262144}}"#,
+        )
+        .expect("default");
+        let workspace = Workspace::load(&dir);
+        let resolved = workspace
+            .resolve(Some("elsewhere"), None, None)
+            .expect("resolve");
+        assert_eq!(resolved.context_window, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn model_config_is_read_leniently() {
         let dir = temp("lenient");
         std::fs::write(
@@ -597,14 +715,17 @@ mod tests {
             r#"{"defaultModel":{"provider":"p","model":"home"}}"#,
         )
         .expect("default");
-        let work = temp("discover-work");
+        // Проектный каталог без своих конфигов лежит внутри домашнего: поиск
+        // вверх доходит до домашнего и берёт его. Так тест не зависит от
+        // конфигов в профиле выше по дереву (`C:\Users\<имя>\models.json`).
+        let work = home.join("project");
+        std::fs::create_dir_all(&work).expect("проект");
         let workspace = Workspace::discover_with_home(&work, &home);
         assert_eq!(
             workspace.default.and_then(|d| d.model).as_deref(),
             Some("home")
         );
         let _ = std::fs::remove_dir_all(&home);
-        let _ = std::fs::remove_dir_all(&work);
     }
 
     #[test]
