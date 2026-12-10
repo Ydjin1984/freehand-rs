@@ -2008,8 +2008,9 @@ async fn run_task_async(cli: &Cli, lang: Lang, task: &str) -> i32 {
         ..ShellConfig::default()
     };
 
-    let client =
-        ChatClient::with_api(api, api_base, model, api_key).with_options(cli.effort.clone(), false);
+    let client = ChatClient::with_api(api, api_base, model, api_key)
+        .with_options(cli.effort.clone(), false)
+        .with_reasoning_effort_support(resolved.reasoning_effort);
     let executor = ShellExecutor::new(shell_cfg);
     let config = fh_store::Config::load();
     let mcp_names: Vec<String> = workspace
@@ -2580,7 +2581,8 @@ async fn check_async(lang: Lang, cli: &Cli) -> i32 {
         resolved.base_url.clone(),
         resolved.model.clone(),
         resolved.api_key.clone(),
-    );
+    )
+    .with_reasoning_effort_support(resolved.reasoning_effort);
     let messages = vec![json!({"role": "user", "content": "Reply with OK only."})];
     let mut rx = match client.stream(&messages, &[]).await {
         Ok(rx) => rx,

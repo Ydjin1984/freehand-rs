@@ -2215,7 +2215,7 @@ fn start_turn(
         })),
         ..AgentConfig::default()
     };
-    let (api, base, key, pricing, window) = workspace
+    let (api, base, key, pricing, window, reasoning_effort) = workspace
         .resolve(Some(&app.model), None, None)
         .map(|resolved| {
             (
@@ -2224,6 +2224,7 @@ fn start_turn(
                 resolved.api_key,
                 resolved.pricing,
                 resolved.context_window,
+                resolved.reasoning_effort,
             )
         })
         .unwrap_or_else(|| {
@@ -2233,6 +2234,7 @@ fn start_turn(
                 options.api_key.clone(),
                 options.pricing,
                 app.context_window,
+                true,
             )
         });
     app.pricing = pricing;
@@ -2254,7 +2256,8 @@ fn start_turn(
         cfg.compaction = fh_core::compaction_settings(&config_json);
     }
     let client = ChatClient::with_api(api, base, app.model.clone(), key)
-        .with_options(app.effort.clone(), app.thinking);
+        .with_options(app.effort.clone(), app.thinking)
+        .with_reasoning_effort_support(reasoning_effort);
     let shell_cfg = ShellConfig {
         cwd: workdir,
         timeout: Duration::from_secs(120),

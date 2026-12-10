@@ -116,6 +116,19 @@
 
 `contextWindow`, `pricing`, `baseUrl`, `api` и ключ — свойства выбранной модели: в `default-model.json` они относятся только к названной там модели. Смена модели (`/model`, Alt-P, `--model`, резервная модель) берёт их у новой модели из `models.json` — запрос уходит на её провайдера, даже если в `default-model.json` записан другой шлюз. `--api-base` по-прежнему важнее каталога, а `--context-window <N>` фиксирует окно и от смены модели не меняется.
 
+Блок `compat` описывает совместимость API; пишется у провайдера, у модели или в `defaultModel` (приоритет: `defaultModel` → модель → провайдер):
+
+```json
+"compat": {
+  "supportsReasoningEffort": false,
+  "supportsDeveloperRole": false,
+  "thinkingFormat": "qwen-chat-template",
+  "forceAdaptiveThinking": true
+}
+```
+
+`supportsReasoningEffort: false` убирает `reasoning_effort` из запроса: локальные llama.cpp и прокси к ним отвечают на него `400`. `reasoning: false` у модели делает то же. Остальные поля читаются по pi-схеме; роль сообщений всегда `system`.
+
 `default-model.json`:
 
 ```json

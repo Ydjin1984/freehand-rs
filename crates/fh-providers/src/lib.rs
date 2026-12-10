@@ -75,6 +75,8 @@ pub struct ChatClient {
     api: Api,
     effort: Option<String>,
     thinking: bool,
+    /// Провайдер принимает `reasoning_effort` (`compat.supportsReasoningEffort`).
+    supports_reasoning_effort: bool,
     /// Предел токенов ответа (для запроса сводки).
     max_output_tokens: Option<u32>,
 }
@@ -111,6 +113,7 @@ impl ChatClient {
             api,
             effort: None,
             thinking: false,
+            supports_reasoning_effort: true,
             max_output_tokens: None,
         }
     }
@@ -136,6 +139,16 @@ impl ChatClient {
     pub fn with_options(mut self, effort: Option<String>, thinking: bool) -> Self {
         self.effort = effort;
         self.thinking = thinking;
+        self
+    }
+
+    /// Принимает ли API параметр `reasoning_effort` (`compat.supportsReasoningEffort`).
+    ///
+    /// Локальные модели (llama.cpp и прокси к ним) отвечают на него 400, поэтому
+    /// для них параметр не отправляется вовсе.
+    #[must_use]
+    pub fn with_reasoning_effort_support(mut self, supported: bool) -> Self {
+        self.supports_reasoning_effort = supported;
         self
     }
 
@@ -167,8 +180,10 @@ impl ChatClient {
             body["tools"] = Value::Array(tools.to_vec());
             body["tool_choice"] = json!("auto");
         }
-        if let Some(effort) = &self.effort {
-            body["reasoning_effort"] = json!(effort);
+        if self.supports_reasoning_effort {
+            if let Some(effort) = &self.effort {
+                body["reasoning_effort"] = json!(effort);
+            }
         }
         if self.thinking {
             body["enable_thinking"] = json!(true);
@@ -710,6 +725,23 @@ async fn emit_delta(
 ) -> Result<(), ProviderError> {
     let value: Value =
         serde_json::from_str(data).map_err(|e| ProviderError::Protocol(format!("не JSON: {e}")))?;
+    // Ошибку провайдер может прислать отдельным SSE-событием (апстрим ответил 400 и т.п.).
+    // Раньше она молча отбрасывалась: в событии нет `choices`, и модель выглядела «молчащей».
+    if let Some(error) = value.get("error") {
+        let message = error
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("провайдер вернул ошибку без описания");
+        let kind = error
+            .get("type")
+            .or_else(|| error.get("code"))
+            .and_then(Value::as_str);
+        let text = match kind {
+            Some(kind) => format!("провайдер: {message} ({kind})"),
+            None => format!("провайдер: {message}"),
+        };
+        return Err(ProviderError::Protocol(text));
+    }
     if let Some((input_tokens, output_tokens, cached_tokens)) = usage_from(&value) {
         let _ = tx
             .send(Ok(Delta::Usage {
@@ -1197,6 +1229,111 @@ mod tests {
         assert_eq!(body["tools"][0]["name"], "shell");
         assert_eq!(responses_url("https://x/v1"), "https://x/v1/responses");
         assert_eq!(responses_url("https://x"), "https://x/v1/responses");
+    }
+
+    /// Прочитать HTTP-запрос целиком: заголовки и тело по Content-Length.
+    async fn read_http_request(socket: &mut tokio::net::TcpStream) -> String {
+        use tokio::io::AsyncReadExt;
+        let mut data = Vec::new();
+        let mut buffer = [0u8; 4096];
+        loop {
+            if let Some(pos) = data.windows(4).position(|window| window == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&data[..pos]).to_string();
+                let length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("Content-Length: "))
+                    .and_then(|value| value.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                if data.len() >= pos + 4 + length {
+                    break;
+                }
+            }
+            let read = socket.read(&mut buffer).await.unwrap_or(0);
+            if read == 0 {
+                break;
+            }
+            data.extend_from_slice(&buffer[..read]);
+        }
+        String::from_utf8_lossy(&data).to_string()
+    }
+
+    #[tokio::test]
+    async fn an_sse_error_reaches_the_caller() {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let _ = read_http_request(&mut socket).await;
+            let body = "data: {\"error\":{\"message\":\"локальная модель ответила 400\",\"type\":\"upstream_error\"}}\n\ndata: [DONE]\n\n";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        let client = ChatClient::new(format!("http://{addr}/v1"), "test", None);
+        let mut rx = client
+            .stream(&[json!({"role": "user", "content": "привет"})], &[])
+            .await
+            .expect("стрим открыт");
+        let mut message = None;
+        while let Some(item) = rx.recv().await {
+            if let Err(err) = item {
+                message = Some(err.to_string());
+                break;
+            }
+        }
+        let message = message.expect("ошибка из SSE должна дойти до вызывающего");
+        assert!(
+            message.contains("локальная модель ответила 400"),
+            "{message}"
+        );
+    }
+
+    async fn request_has_reasoning_effort(supported: bool) -> bool {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let request = read_http_request(&mut socket).await;
+            let _ = tx.send(request);
+            let body = "data: [DONE]\n\n";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        let client = ChatClient::new(format!("http://{addr}/v1"), "test", None)
+            .with_options(Some("medium".to_string()), false)
+            .with_reasoning_effort_support(supported);
+        let mut stream = client
+            .stream(&[json!({"role": "user", "content": "привет"})], &[])
+            .await
+            .expect("стрим открыт");
+        while stream.recv().await.is_some() {}
+        rx.await
+            .expect("запрос пришёл")
+            .contains("reasoning_effort")
+    }
+
+    #[tokio::test]
+    async fn reasoning_effort_is_omitted_when_the_api_rejects_it() {
+        assert!(
+            request_has_reasoning_effort(true).await,
+            "поддерживающий API должен получать reasoning_effort"
+        );
+        assert!(
+            !request_has_reasoning_effort(false).await,
+            "провайдер с supportsReasoningEffort=false не должен получать параметр"
+        );
     }
 }
 

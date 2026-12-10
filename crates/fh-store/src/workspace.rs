@@ -30,6 +30,23 @@ impl Pricing {
     }
 }
 
+/// Совместимость провайдера или модели с API (блок `compat` в models.json).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Compat {
+    /// API принимает роль `developer`; иначе роль остаётся `system`.
+    #[serde(default, rename = "supportsDeveloperRole")]
+    pub supports_developer_role: Option<bool>,
+    /// API принимает `reasoning_effort` в теле запроса.
+    #[serde(default, rename = "supportsReasoningEffort")]
+    pub supports_reasoning_effort: Option<bool>,
+    /// Формат thinking для локальных моделей (`qwen-chat-template` и подобные).
+    #[serde(default, rename = "thinkingFormat")]
+    pub thinking_format: Option<String>,
+    /// Просить adaptive thinking у Anthropic-совместимых прокси.
+    #[serde(default, rename = "forceAdaptiveThinking")]
+    pub force_adaptive_thinking: Option<bool>,
+}
+
 /// Описание модели из models.json.
 #[derive(Debug, Clone, Deserialize)]
 pub struct ModelInfo {
@@ -53,6 +70,9 @@ pub struct ModelInfo {
     /// Цены за миллион токенов.
     #[serde(default)]
     pub pricing: Option<Pricing>,
+    /// Совместимость модели (важнее совместимости провайдера).
+    #[serde(default)]
+    pub compat: Option<Compat>,
 }
 
 /// Провайдер из models.json.
@@ -70,6 +90,9 @@ pub struct ProviderConfig {
     /// Ключ (локальный файл, не коммитится).
     #[serde(default, rename = "apiKey")]
     pub api_key: Option<String>,
+    /// Совместимость всех моделей провайдера.
+    #[serde(default)]
+    pub compat: Option<Compat>,
     /// Модели.
     #[serde(default)]
     pub models: Vec<ModelInfo>,
@@ -119,6 +142,9 @@ pub struct DefaultModel {
     /// Цены за миллион токенов.
     #[serde(default)]
     pub pricing: Option<Pricing>,
+    /// Совместимость выбранной по умолчанию модели (важнее описания провайдера).
+    #[serde(default)]
+    pub compat: Option<Compat>,
 }
 
 /// settings.json.
@@ -185,6 +211,8 @@ pub struct Resolved {
     pub context_window: Option<u64>,
     /// Цены за миллион токенов.
     pub pricing: Option<Pricing>,
+    /// Отправлять ли `reasoning_effort`: `false`, если провайдер его не принимает.
+    pub reasoning_effort: bool,
 }
 
 impl Workspace {
@@ -306,11 +334,19 @@ impl Workspace {
         let model_id = model_id.unwrap_or_else(|| "gpt-4o-mini".to_string());
 
         let explicit_model = model.is_some() || std::env::var("FREEHAND_MODEL").is_ok();
-        let by_model = self
-            .providers
-            .iter()
-            .find(|(_, provider)| provider.models.iter().any(|item| item.id == model_id))
-            .map(|(id, provider)| (id.clone(), provider.clone()));
+        // Одна и та же модель бывает у нескольких провайдеров (локальный сервер и прокси
+        // к нему): провайдер из default-model важнее алфавитного порядка provider'ов.
+        let by_model = provider_id
+            .as_deref()
+            .and_then(|id| self.providers.get(id).map(|provider| (id, provider)))
+            .filter(|(_, provider)| provider.models.iter().any(|item| item.id == model_id))
+            .map(|(id, provider)| (id.to_string(), provider.clone()))
+            .or_else(|| {
+                self.providers
+                    .iter()
+                    .find(|(_, provider)| provider.models.iter().any(|item| item.id == model_id))
+                    .map(|(id, provider)| (id.clone(), provider.clone()))
+            });
         let (mut provider_id, mut provider) = if explicit_model {
             match &by_model {
                 Some((id, provider)) => (Some(id.clone()), Some(provider.clone())),
@@ -393,6 +429,17 @@ impl Workspace {
         } else {
             chosen.and_then(|m| m.pricing)
         };
+        // Порядок важности: default-model, затем модель, затем провайдер.
+        let compat = default
+            .and_then(|d| d.compat.as_ref())
+            .or_else(|| chosen.and_then(|m| m.compat.as_ref()))
+            .or_else(|| provider.as_ref().and_then(|p| p.compat.as_ref()));
+        // Модель без reasoning (локальные llama.cpp) не принимает reasoning_effort:
+        // с ним прокси отвечает 400 и клиент видит пустой ответ.
+        let reasoning_effort = compat
+            .and_then(|c| c.supports_reasoning_effort)
+            .or_else(|| chosen.and_then(|m| m.reasoning))
+            .unwrap_or(true);
 
         Some(Resolved {
             provider: provider_id.unwrap_or_else(|| "davinchi".to_string()),
@@ -402,6 +449,7 @@ impl Workspace {
             api_key: key,
             context_window,
             pricing,
+            reasoning_effort,
         })
     }
 
@@ -652,6 +700,60 @@ mod tests {
             .resolve(Some("elsewhere"), None, None)
             .expect("resolve");
         assert_eq!(resolved.context_window, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn default_provider_wins_for_a_shared_model_name() {
+        let dir = temp("shared-model");
+        std::fs::write(
+            dir.join("models.json"),
+            r#"{"providers":{"proxy":{"baseUrl":"http://proxy/v1","api":"openai-completions","models":[{"id":"shared"}]},"local":{"baseUrl":"http://local/v1","api":"openai-completions","models":[{"id":"shared"}]}}}"#,
+        )
+        .expect("models");
+        std::fs::write(
+            dir.join("default-model.json"),
+            r#"{"defaultModel":{"provider":"local","model":"shared"}}"#,
+        )
+        .expect("default");
+        let workspace = Workspace::load(&dir);
+        let resolved = workspace
+            .resolve(Some("shared"), None, None)
+            .expect("resolve");
+        assert_eq!(resolved.provider, "local");
+        assert_eq!(resolved.base_url, "http://local/v1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compat_switches_reasoning_effort_off() {
+        let dir = temp("compat");
+        std::fs::write(
+            dir.join("models.json"),
+            r#"{"providers":{"local":{"baseUrl":"http://x/v1","api":"openai-completions","compat":{"supportsReasoningEffort":false},"models":[{"id":"m"}]},"cloud":{"baseUrl":"http://y/v1","api":"openai-completions","models":[{"id":"c","reasoning":true}]},"plain":{"baseUrl":"http://z/v1","api":"openai-completions","models":[{"id":"p","reasoning":false}]}}}"#,
+        )
+        .expect("models");
+        let workspace = Workspace::load(&dir);
+        assert!(
+            !workspace
+                .resolve(Some("m"), None, None)
+                .expect("local")
+                .reasoning_effort,
+            "провайдер просил не отправлять reasoning_effort"
+        );
+        assert!(
+            workspace
+                .resolve(Some("c"), None, None)
+                .expect("cloud")
+                .reasoning_effort
+        );
+        assert!(
+            !workspace
+                .resolve(Some("p"), None, None)
+                .expect("plain")
+                .reasoning_effort,
+            "модель без reasoning не принимает reasoning_effort"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
